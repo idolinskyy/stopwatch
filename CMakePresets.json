@@ -61,6 +61,18 @@
       "cacheVariables": {
         "BUILD_GUI": "ON"
       }
+    },
+    {
+      "name": "package",
+      "displayName": "Release Package (DEB + TGZ)",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/package",
+      "cacheVariables": {
+        "CMAKE_INSTALL_PREFIX": "/usr",
+        "BUILD_TESTS": "OFF",
+        "BUILD_APPS": "ON",
+        "BUILD_GUI": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -83,6 +95,10 @@
     {
       "name": "gui",
       "configurePreset": "gui"
+    },
+    {
+      "name": "package",
+      "configurePreset": "package"
     }
   ],
   "testPresets": [

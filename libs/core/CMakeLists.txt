@@ -2,6 +2,10 @@ add_library(core_lib
     src/time_utils.cpp
     src/stopwatch.cpp
     src/timer.cpp
+    src/user_presets.cpp
+    src/interval_timer.cpp
+    src/sound_synth.cpp
+    src/multi_timer.cpp
 )
 
 add_library(StopWatch::Core ALIAS core_lib)

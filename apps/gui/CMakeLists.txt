@@ -4,6 +4,7 @@ qt_add_executable(gui_app
     src/main.cpp
     src/digital_board_widget.cpp
     src/mini_board_window.cpp
+    src/sound_player.cpp
     src/main_window.cpp
 )
 

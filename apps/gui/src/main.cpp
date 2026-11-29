@@ -8,6 +8,7 @@
 
 int main(int argc, char *argv[]) {
   QApplication application(argc, argv);
+  QApplication::setOrganizationName(QStringLiteral("StopWatchStudio"));
   QApplication::setApplicationName(QStringLiteral("StopWatch"));
   QApplication::setApplicationDisplayName(QStringLiteral("StopWatch & Timer Studio"));
 
