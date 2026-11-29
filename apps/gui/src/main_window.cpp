@@ -1,1275 +1,986 @@
-// Copyright (C) 2026 Ihor Dolinskyi
-// SPDX-License-Identifier: GPL-3.0-or-later
-
 #include "main_window.hpp"
 
 #include <core/time_utils.hpp>
 
-#include <QAbstractButton>
-#include <QAbstractItemView>
+#include <QAction>
 #include <QApplication>
-#include <QButtonGroup>
+#include <QClipboard>
 #include <QCloseEvent>
-#include <QComboBox>
-#include <QEvent>
-#include <QFile>
 #include <QFileDialog>
+#include <QFrame>
 #include <QGridLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
-#include <QImage>
-#include <QKeyEvent>
+#include <QIcon>
 #include <QKeySequence>
-#include <QLabel>
-#include <QLineEdit>
-#include <QMenuBar>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
-#include <QProcess>
-#include <QPushButton>
-#include <QSettings>
+#include <QPixmap>
 #include <QShortcut>
-#include <QSignalBlocker>
-#include <QStackedWidget>
-#include <QTableWidget>
-#include <QTableWidgetItem>
-#include <QTemporaryFile>
-#include <QTimer>
+#include <QStatusBar>
 #include <QVBoxLayout>
+#include <fstream>
 
-#include <algorithm>
-#include <cmath>
+namespace sw::gui {
 
 namespace {
 
-[[nodiscard]] QString clock_text(std::chrono::milliseconds duration, bool millis) {
-  return QString::fromStdString(sw::core::format_digital(duration, true, millis));
+[[nodiscard]] QIcon create_app_icon() {
+  QPixmap pix(64, 64);
+  pix.fill(Qt::transparent);
+  QPainter p(&pix);
+  p.setRenderHint(QPainter::Antialiasing, true);
+
+  p.setPen(QPen(QColor(0, 255, 136), 4.0));
+  p.setBrush(QColor(8, 20, 15));
+  p.drawEllipse(QRectF(6.0, 10.0, 52.0, 50.0));
+
+  // Top stopwatch crown
+  p.setBrush(QColor(0, 255, 136));
+  p.setPen(Qt::NoPen);
+  p.drawRoundedRect(QRectF(26.0, 2.0, 12.0, 6.0), 2.0, 2.0);
+
+  // Hands
+  p.setPen(QPen(QColor(0, 255, 136), 3.5, Qt::SolidLine, Qt::RoundCap));
+  p.drawLine(QPointF(32.0, 35.0), QPointF(32.0, 20.0));
+  p.drawLine(QPointF(32.0, 35.0), QPointF(44.0, 35.0));
+  return QIcon(pix);
 }
 
-struct ClockParts {
-  QString prefix;
-  QString main;
-  QString millis;
-};
-
-[[nodiscard]] ClockParts split_clock(std::chrono::milliseconds duration, QString prefix = {}) {
-  QString body = clock_text(duration, true);
-  if (body.startsWith(QLatin1Char('-'))) {
-    prefix = QStringLiteral("-");
-    body.remove(0, 1);
-  }
-  const qsizetype dot = body.lastIndexOf(QLatin1Char('.'));
-  if (dot < 0) {
-    return {prefix, body, {}};
-  }
-  return {prefix, body.left(dot), body.mid(dot)};
-}
-
-void clear_checks(QButtonGroup *group) {
-  if (group == nullptr) {
-    return;
-  }
-  group->setExclusive(false);
-  const QList<QAbstractButton *> buttons = group->buttons();
-  for (QAbstractButton *button : buttons) {
-    button->setChecked(false);
-  }
-  group->setExclusive(true);
-}
-
-[[nodiscard]] QString window_stylesheet() {
-  return QStringLiteral(R"(
-QWidget#MainWindowRoot { background: #121418; color: #e8eaed; }
-QLabel#titleLabel { font-size: 20px; font-weight: 700; color: #f4f6f8; }
-QLabel#subtitleLabel { color: #9aa3b2; font-size: 12px; }
-QLabel#hintLabel, QLabel#statusLabel { color: #9aa3b2; }
-QLabel#sectionLabel { color: #d7dde6; font-weight: 600; }
-QPushButton {
-  background: #2a303a;
-  color: #e8eaed;
-  border: 1px solid #3d4450;
-  border-radius: 8px;
-  padding: 8px 14px;
-  min-height: 22px;
-}
-QPushButton:hover { background: #343b48; }
-QPushButton:pressed { background: #232830; }
-QPushButton:disabled { color: #6d7582; background: #1c2026; }
-QPushButton#primaryButton {
-  background: #1f7a52;
-  border-color: #2ea871;
-  color: #f4fff8;
-  font-weight: 700;
-}
-QPushButton#primaryButton:hover { background: #249466; }
-QPushButton#primaryButton:pressed { background: #186644; }
-QPushButton#modeStopwatch, QPushButton#modeTimer {
-  min-width: 132px;
-  font-weight: 600;
-}
-QPushButton#modeStopwatch {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-}
-QPushButton#modeTimer {
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-}
-QPushButton#modeStopwatch:checked, QPushButton#modeTimer:checked {
-  background: #17382c;
-  color: #b6ffd8;
-  border: 1px solid #2f8f68;
-}
-QPushButton:focus, QLineEdit:focus, QComboBox:focus {
-  border-color: #3dff9a;
-}
-QLineEdit, QComboBox {
-  background: #1b1f26;
-  color: #e8eaed;
-  border: 1px solid #3d4450;
-  border-radius: 8px;
-  padding: 7px 10px;
-  min-height: 20px;
-}
-QComboBox {
-  min-width: 168px;
-  padding: 7px 30px 7px 12px;
-}
-QComboBox::drop-down {
-  subcontrol-origin: padding;
-  subcontrol-position: center right;
-  width: 22px;
-  border: none;
-  background: transparent;
-  border-top-right-radius: 8px;
-  border-bottom-right-radius: 8px;
-}
-QComboBox::down-arrow {
-  image: url(:/sw/chevron-down.png);
-  width: 12px;
-  height: 8px;
-}
-QComboBox QAbstractItemView {
-  background: #1b1f26;
-  color: #e8eaed;
-  border: 1px solid #3d4450;
-  outline: 0;
-  selection-background-color: #1f7a52;
-  selection-color: #f4fff8;
-}
-QTableWidget {
-  background: #171a1f;
-  alternate-background-color: #1d2128;
-  color: #e8eaed;
-  gridline-color: #2a303a;
-  border: 1px solid #2c313a;
-  border-radius: 10px;
-  selection-background-color: #1d4d3a;
-  selection-color: #f4fff8;
-}
-QHeaderView::section {
-  background: #22262e;
-  color: #b7c0cc;
-  border: none;
-  padding: 7px;
-  font-weight: 600;
-}
-QMenuBar {
-  background: #121418;
-  color: #e8eaed;
-  padding: 2px 10px;
-}
-QMenuBar::item { padding: 4px 10px; background: transparent; }
-QMenuBar::item:selected { background: #1f7a52; border-radius: 4px; }
-QMenu {
-  background: #1b1f26;
-  color: #e8eaed;
-  border: 1px solid #3d4450;
-}
-QMenu::item { padding: 6px 18px; }
-QMenu::item:selected { background: #1f7a52; }
-)");
+void split_digital_for_board(std::chrono::milliseconds duration, QString &out_main,
+                             QString &out_millis) {
+  const auto parts = sw::core::decompose(duration);
+  out_main = QString::fromStdString(
+    std::format("{:02}:{:02}:{:02}", parts.hours, parts.minutes, parts.seconds));
+  out_millis = QString::fromStdString(std::format(".{:03}", parts.milliseconds));
 }
 
 } // namespace
 
-MainWindow::MainWindow(bool persist_settings, QWidget *parent)
-    : QWidget(parent), persist_settings_(persist_settings) {
-  setObjectName(QStringLiteral("MainWindowRoot"));
-  setWindowTitle(QStringLiteral("StopWatch"));
-  setMinimumSize(880, 680);
-  resize(1040, 760);
-  setStyleSheet(window_stylesheet());
-  build_ui();
-  load_settings();
-  connect_signals();
-  sync_mode();
-  refresh_laps();
-  refresh_timer_labels();
-  refresh_board();
+MainWindow::MainWindow(const QString &electro_font_family, QWidget *parent) : QMainWindow(parent) {
+  setWindowTitle(QStringLiteral("StopWatch & Timer Studio (C++23)"));
+  setWindowIcon(create_app_icon());
+  resize(820, 700);
+  setMinimumSize(660, 580);
 
-  qApp->installEventFilter(this);
+  mini_window_ = new MiniBoardWindow(nullptr);
+  mini_window_->board()->set_electro_font_family(electro_font_family);
+  mini_window_->set_callbacks(
+    [this]() {
+      if (active_tab_ == ActiveTab::Stopwatch) {
+        on_stopwatch_toggle();
+      } else {
+        on_timer_toggle();
+      }
+    },
+    [this]() {
+      if (active_tab_ == ActiveTab::Stopwatch) {
+        on_stopwatch_lap();
+      } else {
+        on_timer_reset();
+      }
+    },
+    [this]() { restore_from_mini_tray(); });
 
-  ticker_ = new QTimer(this);
-  ticker_->setTimerType(Qt::PreciseTimer);
-  ticker_->setInterval(30);
-  connect(ticker_, &QTimer::timeout, this, [this] { on_tick(); });
-  ticker_->start();
+  setup_ui(electro_font_family);
+  setup_tray_icon();
+  setup_shortcuts();
+  apply_stylesheet();
+
+  tick_timer_ = new QTimer(this);
+  tick_timer_->setTimerType(Qt::PreciseTimer);
+  tick_timer_->setInterval(16);
+  QObject::connect(tick_timer_, &QTimer::timeout, this, &MainWindow::on_tick);
+  tick_timer_->start();
+
+  on_tick();
 }
 
-void MainWindow::build_ui() {
-  auto *outer = new QVBoxLayout(this);
-  outer->setContentsMargins(0, 0, 0, 0);
-  outer->setSpacing(0);
-
-  auto *menu_bar = new QMenuBar(this);
-  auto *help_menu = menu_bar->addMenu(QStringLiteral("Довідка"));
-  help_menu->addAction(QStringLiteral("Про StopWatch"), this, [this] { show_about(); });
-  help_menu->addAction(QStringLiteral("Про Qt…"), this, [this] { QMessageBox::aboutQt(this); });
-  outer->addWidget(menu_bar);
-
-  auto *root = new QVBoxLayout;
-  root->setContentsMargins(18, 12, 18, 12);
-  root->setSpacing(12);
-  outer->addLayout(root);
-
-  auto *header = new QHBoxLayout;
-  auto *titles = new QVBoxLayout;
-  titles->setSpacing(0);
-  auto *title = new QLabel(QStringLiteral("StopWatch"), this);
-  title->setObjectName(QStringLiteral("titleLabel"));
-  auto *subtitle = new QLabel(QStringLiteral("Секундомір і таймер"), this);
-  subtitle->setObjectName(QStringLiteral("subtitleLabel"));
-  titles->addWidget(title);
-  titles->addWidget(subtitle);
-
-  stopwatch_mode_button_ = new QPushButton(QStringLiteral("Секундомір"), this);
-  timer_mode_button_ = new QPushButton(QStringLiteral("Таймер"), this);
-  stopwatch_mode_button_->setObjectName(QStringLiteral("modeStopwatch"));
-  timer_mode_button_->setObjectName(QStringLiteral("modeTimer"));
-  stopwatch_mode_button_->setCheckable(true);
-  timer_mode_button_->setCheckable(true);
-  stopwatch_mode_button_->setChecked(true);
-  stopwatch_mode_button_->setCursor(Qt::PointingHandCursor);
-  timer_mode_button_->setCursor(Qt::PointingHandCursor);
-  mode_group_ = new QButtonGroup(this);
-  mode_group_->setExclusive(true);
-  mode_group_->addButton(stopwatch_mode_button_, 0);
-  mode_group_->addButton(timer_mode_button_, 1);
-  auto *mode_row = new QHBoxLayout;
-  mode_row->setSpacing(0);
-  mode_row->addWidget(stopwatch_mode_button_);
-  mode_row->addWidget(timer_mode_button_);
-
-  theme_combo_ = new QComboBox(this);
-  theme_combo_->addItem(QStringLiteral("Смарагдовий"));
-  theme_combo_->addItem(QStringLiteral("Бурштиновий"));
-  theme_combo_->addItem(QStringLiteral("Блакитний"));
-  theme_combo_->addItem(QStringLiteral("Червоний"));
-  theme_combo_->setToolTip(QStringLiteral("Колір табло, клавіша C"));
-
-  font_combo_ = new QComboBox(this);
-  font_combo_->addItem(QStringLiteral("Векторний"));
-  font_combo_->addItem(QStringLiteral("ElectroBoard 7"));
-  font_combo_->addItem(QStringLiteral("Моноширинний"));
-  font_combo_->setToolTip(QStringLiteral("Шрифт цифр, клавіша F"));
-
-  header->addLayout(titles);
-  header->addStretch(1);
-  header->addLayout(mode_row);
-  header->addSpacing(8);
-  header->addWidget(theme_combo_);
-  header->addWidget(font_combo_);
-  root->addLayout(header);
-
-  board_ = new sw::gui::DigitalBoardWidget(this);
-  board_->setMinimumHeight(200);
-  root->addWidget(board_, 5);
-
-  auto *control_bar = new QWidget(this);
-  control_bar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  auto *controls = new QHBoxLayout(control_bar);
-  controls->setContentsMargins(0, 0, 0, 0);
-  controls->setSpacing(8);
-  run_button_ = new QPushButton(QStringLiteral("Старт"), this);
-  run_button_->setObjectName(QStringLiteral("primaryButton"));
-  reset_button_ = new QPushButton(QStringLiteral("Скинути"), this);
-  lap_button_ = new QPushButton(QStringLiteral("Коло"), this);
-  repeat_button_ = new QPushButton(QStringLiteral("Автоповтор"), this);
-  repeat_button_->setCheckable(true);
-  plus_button_ = new QPushButton(QStringLiteral("+30 с"), this);
-  minus_button_ = new QPushButton(QStringLiteral("−30 с"), this);
-  for (QPushButton *button :
-       {run_button_, reset_button_, lap_button_, repeat_button_, plus_button_, minus_button_}) {
-    button->setCursor(Qt::PointingHandCursor);
-    button->setMinimumHeight(40);
-    controls->addWidget(button);
+MainWindow::~MainWindow() {
+  if (mini_window_ != nullptr) {
+    mini_window_->close();
+    delete mini_window_;
+    mini_window_ = nullptr;
   }
-  controls->addStretch(1);
-  root->addWidget(control_bar);
+}
 
-  pages_ = new QStackedWidget(this);
+bool MainWindow::is_any_timer_active() const noexcept {
+  return stopwatch_.is_running() || timer_.is_running() || timer_.is_finished();
+}
 
-  auto *laps_page = new QWidget(pages_);
-  auto *laps_layout = new QVBoxLayout(laps_page);
-  laps_layout->setContentsMargins(0, 0, 0, 0);
-  laps_layout->setSpacing(8);
-  stats_label_ = new QLabel(laps_page);
-  stats_label_->setObjectName(QStringLiteral("sectionLabel"));
-  stats_label_->setWordWrap(true);
-  laps_table_ = new QTableWidget(0, 5, laps_page);
-  laps_table_->setHorizontalHeaderLabels({QStringLiteral("№"), QStringLiteral("Час кола"),
-                                          QStringLiteral("Загальний"), QStringLiteral("Δ"),
-                                          QStringLiteral("Примітка")});
+void MainWindow::changeEvent(QEvent *event) {
+  QMainWindow::changeEvent(event);
+  if (event->type() == QEvent::WindowStateChange) {
+    if (isMinimized() && is_any_timer_active()) {
+      QTimer::singleShot(0, this, [this]() { enter_mini_tray_mode(); });
+    }
+  }
+}
+
+void MainWindow::closeEvent(QCloseEvent *event) {
+  if (mini_window_ != nullptr) {
+    mini_window_->close();
+  }
+  if (tray_icon_ != nullptr) {
+    tray_icon_->hide();
+  }
+  QMainWindow::closeEvent(event);
+}
+
+void MainWindow::enter_mini_tray_mode() {
+  if (mini_window_ == nullptr) {
+    return;
+  }
+  mini_window_->position_in_corner_if_first_show();
+  mini_window_->show();
+  mini_window_->raise();
+
+  if (tray_icon_ != nullptr && QSystemTrayIcon::isSystemTrayAvailable()) {
+    tray_icon_->show();
+    hide();
+  } else if (!isMinimized()) {
+    showMinimized();
+  }
+}
+
+void MainWindow::restore_from_mini_tray() {
+  if (mini_window_ != nullptr) {
+    mini_window_->hide();
+  }
+  showNormal();
+  raise();
+  activateWindow();
+}
+
+void MainWindow::setup_tray_icon() {
+  tray_icon_ = new QSystemTrayIcon(windowIcon(), this);
+  tray_icon_->setToolTip(QStringLiteral("StopWatch & Timer Studio"));
+
+  auto *menu = new QMenu(this);
+  auto *restore_act = menu->addAction(QStringLiteral("🗖 Розгорнути головне вікно"));
+  auto *mini_act = menu->addAction(QStringLiteral("🗔 Показати міні-табло"));
+  menu->addSeparator();
+  auto *toggle_act = menu->addAction(QStringLiteral("▶ Старт / ⏸ Пауза"));
+  auto *reset_act = menu->addAction(QStringLiteral("↺ Скинути поточний режим"));
+  menu->addSeparator();
+  auto *quit_act = menu->addAction(QStringLiteral("🚪 Вихід"));
+
+  QObject::connect(restore_act, &QAction::triggered, this, &MainWindow::restore_from_mini_tray);
+  QObject::connect(mini_act, &QAction::triggered, this, [this]() {
+    if (mini_window_ != nullptr) {
+      mini_window_->position_in_corner_if_first_show();
+      mini_window_->show();
+      mini_window_->raise();
+    }
+  });
+  QObject::connect(toggle_act, &QAction::triggered, this, [this]() {
+    if (active_tab_ == ActiveTab::Stopwatch) {
+      on_stopwatch_toggle();
+    } else {
+      on_timer_toggle();
+    }
+  });
+  QObject::connect(reset_act, &QAction::triggered, this, [this]() {
+    if (active_tab_ == ActiveTab::Stopwatch) {
+      on_stopwatch_reset();
+    } else {
+      on_timer_reset();
+    }
+  });
+  QObject::connect(quit_act, &QAction::triggered, qApp, &QApplication::quit);
+
+  tray_icon_->setContextMenu(menu);
+
+  QObject::connect(tray_icon_, &QSystemTrayIcon::activated, this,
+                   [this](QSystemTrayIcon::ActivationReason reason) {
+                     if (reason == QSystemTrayIcon::Trigger ||
+                         reason == QSystemTrayIcon::DoubleClick) {
+                       restore_from_mini_tray();
+                     }
+                   });
+
+  if (QSystemTrayIcon::isSystemTrayAvailable()) {
+    tray_icon_->show();
+  }
+}
+
+void MainWindow::setup_ui(const QString &electro_font_family) {
+  auto *central = new QWidget(this);
+  setCentralWidget(central);
+
+  auto *root_layout = new QVBoxLayout(central);
+  root_layout->setContentsMargins(16, 14, 16, 12);
+  root_layout->setSpacing(12);
+
+  // Top Header Toolbar
+  auto *top_bar = new QHBoxLayout();
+  top_bar->setSpacing(8);
+
+  tab_sw_btn_ = new QPushButton(QStringLiteral("⏱ Секундомір"), central);
+  tab_sw_btn_->setCheckable(true);
+  tab_sw_btn_->setChecked(true);
+  tab_sw_btn_->setMinimumHeight(34);
+
+  tab_tm_btn_ = new QPushButton(QStringLiteral("⏳ Таймер"), central);
+  tab_tm_btn_->setCheckable(true);
+  tab_tm_btn_->setMinimumHeight(34);
+
+  QObject::connect(tab_sw_btn_, &QPushButton::clicked, this,
+                   [this]() { switch_tab(ActiveTab::Stopwatch); });
+  QObject::connect(tab_tm_btn_, &QPushButton::clicked, this,
+                   [this]() { switch_tab(ActiveTab::Timer); });
+
+  top_bar->addWidget(tab_sw_btn_);
+  top_bar->addWidget(tab_tm_btn_);
+  top_bar->addStretch(1);
+
+  auto *font_lbl = new QLabel(QStringLiteral("Табло:"), central);
+  font_combo_ = new QComboBox(central);
+  font_combo_->addItem(QStringLiteral("7-Сегментне LED (Класичне)"));
+  font_combo_->addItem(QStringLiteral("Шрифт ElectroBoard 7 (TTF)"));
+  font_combo_->addItem(QStringLiteral("Fira Code Mono (Цифровий)"));
+  font_combo_->setToolTip(QStringLiteral("Стиль відображення цифр електронного табло"));
+
+  auto *theme_lbl = new QLabel(QStringLiteral("Колір:"), central);
+  theme_combo_ = new QComboBox(central);
+  theme_combo_->addItem(QStringLiteral("🟢 Смарагдовий LED"));
+  theme_combo_->addItem(QStringLiteral("🟠 Бурштиновий Тахограф"));
+  theme_combo_->addItem(QStringLiteral("🔵 Кібер-блакитний VFD"));
+  theme_combo_->addItem(QStringLiteral("🔴 Червоне Спорт-табло"));
+
+  sound_check_ = new QCheckBox(QStringLiteral("🔔 Звук"), central);
+  sound_check_->setChecked(true);
+
+  pin_top_check_ = new QCheckBox(QStringLiteral("📌 Поверх"), central);
+  pin_top_check_->setToolTip(QStringLiteral("Тримати головне вікно поверх інших вікон"));
+
+  mini_mode_btn_ = new QPushButton(QStringLiteral("🗕 Міні-табло"), central);
+  mini_mode_btn_->setToolTip(
+    QStringLiteral("Згорнути в системний трей і залишити компактне міні-табло поверх екрана"));
+
+  top_bar->addWidget(font_lbl);
+  top_bar->addWidget(font_combo_);
+  top_bar->addWidget(theme_lbl);
+  top_bar->addWidget(theme_combo_);
+  top_bar->addWidget(sound_check_);
+  top_bar->addWidget(pin_top_check_);
+  top_bar->addWidget(mini_mode_btn_);
+
+  root_layout->addLayout(top_bar);
+
+  // Main Electronic Scoreboard
+  board_ = new DigitalBoardWidget(central);
+  board_->set_electro_font_family(electro_font_family);
+  root_layout->addWidget(board_);
+
+  // Mode Pages
+  pages_stack_ = new QStackedWidget(central);
+  pages_stack_->addWidget(create_stopwatch_page());
+  pages_stack_->addWidget(create_timer_page());
+  root_layout->addWidget(pages_stack_, 1);
+
+  QObject::connect(theme_combo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
+    const auto theme = static_cast<BoardTheme>(std::clamp(idx, 0, 3));
+    board_->set_theme(theme);
+    if (mini_window_ != nullptr) {
+      mini_window_->board()->set_theme(theme);
+    }
+  });
+
+  QObject::connect(font_combo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
+    const auto style = static_cast<BoardFontStyle>(std::clamp(idx, 0, 2));
+    board_->set_font_style(style);
+    if (mini_window_ != nullptr) {
+      mini_window_->board()->set_font_style(style);
+    }
+  });
+
+  QObject::connect(pin_top_check_, &QCheckBox::toggled, this, [this](bool checked) {
+    setWindowFlag(Qt::WindowStaysOnTopHint, checked);
+    show();
+  });
+
+  QObject::connect(mini_mode_btn_, &QPushButton::clicked, this, &MainWindow::enter_mini_tray_mode);
+
+  statusBar()->showMessage(
+    QStringLiteral("Гарячі клавіші: [Space] Старт/Пауза | [L] Коло/Повтор | [R] Скинути | "
+                   "При згортанні активного відліку відкривається міні-табло."));
+}
+
+QWidget *MainWindow::create_stopwatch_page() {
+  auto *page = new QWidget(this);
+  auto *layout = new QVBoxLayout(page);
+  layout->setContentsMargins(0, 4, 0, 0);
+  layout->setSpacing(10);
+
+  // Action bar
+  auto *ctrl_row = new QHBoxLayout();
+  ctrl_row->setSpacing(10);
+
+  sw_start_btn_ = new QPushButton(QStringLiteral("▶ Старт [Space]"), page);
+  sw_start_btn_->setObjectName(QStringLiteral("PrimaryActionBtn"));
+  sw_start_btn_->setMinimumHeight(42);
+
+  sw_lap_btn_ = new QPushButton(QStringLiteral("🏁 Фіксувати коло [L]"), page);
+  sw_lap_btn_->setMinimumHeight(42);
+  sw_lap_btn_->setEnabled(false);
+
+  sw_reset_btn_ = new QPushButton(QStringLiteral("↺ Скинути [R]"), page);
+  sw_reset_btn_->setMinimumHeight(42);
+
+  sw_note_edit_ = new QLineEdit(page);
+  sw_note_edit_->setPlaceholderText(
+    QStringLiteral("Коментар до наступного кола (Enter — одразу зафіксувати коло)..."));
+  sw_note_edit_->setMinimumHeight(40);
+
+  ctrl_row->addWidget(sw_start_btn_, 2);
+  ctrl_row->addWidget(sw_lap_btn_, 2);
+  ctrl_row->addWidget(sw_reset_btn_, 1);
+  ctrl_row->addWidget(sw_note_edit_, 3);
+  layout->addLayout(ctrl_row);
+
+  // Statistics Summary Bar
+  auto *stats_frame = new QFrame(page);
+  stats_frame->setObjectName(QStringLiteral("StatsCardFrame"));
+  auto *stats_row = new QHBoxLayout(stats_frame);
+  stats_row->setContentsMargins(12, 8, 12, 8);
+  stats_row->setSpacing(16);
+
+  stat_count_lbl_ = new QLabel(QStringLiteral("Кіл: 0"), stats_frame);
+  stat_best_lbl_ = new QLabel(QStringLiteral("⚡ Найшвидше: —"), stats_frame);
+  stat_worst_lbl_ = new QLabel(QStringLiteral("🐢 Найповільніше: —"), stats_frame);
+  stat_avg_lbl_ = new QLabel(QStringLiteral("📊 Середнє: —"), stats_frame);
+
+  stats_row->addWidget(stat_count_lbl_);
+  stats_row->addWidget(stat_best_lbl_);
+  stats_row->addWidget(stat_worst_lbl_);
+  stats_row->addWidget(stat_avg_lbl_);
+  layout->addWidget(stats_frame);
+
+  // Laps Table
+  laps_table_ = new QTableWidget(0, 5, page);
+  laps_table_->setHorizontalHeaderLabels({
+    QStringLiteral("№ Кола"),
+    QStringLiteral("Час кола (Split)"),
+    QStringLiteral("Загальний час"),
+    QStringLiteral("Відхилення (Δ)"),
+    QStringLiteral("Примітка (подвійний клік)"),
+  });
   laps_table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
   laps_table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
   laps_table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
   laps_table_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
   laps_table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
   laps_table_->verticalHeader()->setVisible(false);
-  laps_table_->setShowGrid(false);
   laps_table_->setAlternatingRowColors(true);
   laps_table_->setSelectionBehavior(QAbstractItemView::SelectRows);
-  laps_table_->setSelectionMode(QAbstractItemView::SingleSelection);
-  laps_table_->setEditTriggers(QAbstractItemView::DoubleClicked |
-                               QAbstractItemView::EditKeyPressed);
-  laps_table_->setMinimumHeight(120);
-  auto *lap_actions = new QHBoxLayout;
-  auto *note_hint = new QLabel(QStringLiteral("Подвійне клацання змінює примітку."), laps_page);
-  note_hint->setObjectName(QStringLiteral("hintLabel"));
-  auto *csv_button = new QPushButton(QStringLiteral("Експорт CSV"), laps_page);
-  auto *md_button = new QPushButton(QStringLiteral("Експорт Markdown"), laps_page);
-  csv_button->setCursor(Qt::PointingHandCursor);
-  md_button->setCursor(Qt::PointingHandCursor);
-  lap_actions->addWidget(note_hint);
-  lap_actions->addStretch(1);
-  lap_actions->addWidget(csv_button);
-  lap_actions->addWidget(md_button);
-  laps_layout->addWidget(stats_label_);
-  laps_layout->addWidget(laps_table_, 1);
-  laps_layout->addLayout(lap_actions);
-  pages_->addWidget(laps_page);
 
-  auto *timer_page = new QWidget(pages_);
-  auto *timer_layout = new QVBoxLayout(timer_page);
-  timer_layout->setContentsMargins(0, 0, 0, 0);
-  timer_layout->setSpacing(8);
-  auto *duration_row = new QHBoxLayout;
-  duration_edit_ = new QLineEdit(timer_page);
-  duration_edit_->setPlaceholderText(QStringLiteral("5m30s, 10:00, 90s, 2хв 10с"));
-  duration_edit_->setClearButtonEnabled(true);
-  auto *apply_button = new QPushButton(QStringLiteral("Застосувати"), timer_page);
-  apply_button->setObjectName(QStringLiteral("primaryButton"));
-  apply_button->setCursor(Qt::PointingHandCursor);
-  duration_row->addWidget(duration_edit_, 1);
-  duration_row->addWidget(apply_button);
-  auto *format_hint =
-    new QLabel(QStringLiteral("25m, 1h 15m 30s, 90s, 10:00, 01:02:03.5, 2хв 10с"), timer_page);
-  format_hint->setObjectName(QStringLiteral("hintLabel"));
-  format_hint->setWordWrap(true);
+  layout->addWidget(laps_table_, 1);
 
-  auto *preset_grid = new QGridLayout;
-  preset_grid->setSpacing(8);
-  preset_group_ = new QButtonGroup(this);
-  preset_group_->setExclusive(true);
+  // Export bar
+  auto *export_row = new QHBoxLayout();
+  auto *copy_md_btn = new QPushButton(QStringLiteral("📋 Копіювати як Markdown"), page);
+  auto *copy_csv_btn = new QPushButton(QStringLiteral("📄 Копіювати як CSV"), page);
+  auto *save_csv_btn = new QPushButton(QStringLiteral("💾 Експорт у файл CSV..."), page);
+  export_row->addStretch(1);
+  export_row->addWidget(copy_md_btn);
+  export_row->addWidget(copy_csv_btn);
+  export_row->addWidget(save_csv_btn);
+  layout->addLayout(export_row);
+
+  QObject::connect(sw_start_btn_, &QPushButton::clicked, this, &MainWindow::on_stopwatch_toggle);
+  QObject::connect(sw_lap_btn_, &QPushButton::clicked, this, &MainWindow::on_stopwatch_lap);
+  QObject::connect(sw_reset_btn_, &QPushButton::clicked, this, &MainWindow::on_stopwatch_reset);
+  QObject::connect(sw_note_edit_, &QLineEdit::returnPressed, this, &MainWindow::on_stopwatch_lap);
+
+  QObject::connect(laps_table_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
+    if (updating_table_ || item == nullptr || item->column() != 4) {
+      return;
+    }
+    const int row = item->row();
+    const auto *num_item = laps_table_->item(row, 0);
+    if (num_item == nullptr) {
+      return;
+    }
+    const auto lap_num = static_cast<std::size_t>(num_item->data(Qt::UserRole).toULongLong());
+    (void)stopwatch_.set_lap_note(lap_num, item->text().toStdString());
+  });
+
+  QObject::connect(copy_md_btn, &QPushButton::clicked, this, &MainWindow::copy_laps_markdown);
+  QObject::connect(copy_csv_btn, &QPushButton::clicked, this, &MainWindow::copy_laps_csv);
+  QObject::connect(save_csv_btn, &QPushButton::clicked, this, &MainWindow::export_laps_csv_file);
+
+  return page;
+}
+
+QWidget *MainWindow::create_timer_page() {
+  auto *page = new QWidget(this);
+  auto *layout = new QVBoxLayout(page);
+  layout->setContentsMargins(0, 4, 0, 0);
+  layout->setSpacing(12);
+
+  // Primary Controls
+  auto *ctrl_row = new QHBoxLayout();
+  ctrl_row->setSpacing(10);
+
+  tm_start_btn_ = new QPushButton(QStringLiteral("▶ Старт відліку [Space]"), page);
+  tm_start_btn_->setObjectName(QStringLiteral("PrimaryActionBtn"));
+  tm_start_btn_->setMinimumHeight(42);
+
+  tm_reset_btn_ = new QPushButton(QStringLiteral("↺ Скинути [R]"), page);
+  tm_reset_btn_->setMinimumHeight(42);
+
+  tm_restart_btn_ = new QPushButton(QStringLiteral("🔄 Спочатку"), page);
+  tm_restart_btn_->setMinimumHeight(42);
+
+  tm_repeat_check_ = new QCheckBox(QStringLiteral("🔁 Автоповтор циклів [L]"), page);
+
+  ctrl_row->addWidget(tm_start_btn_, 2);
+  ctrl_row->addWidget(tm_reset_btn_, 1);
+  ctrl_row->addWidget(tm_restart_btn_, 1);
+  ctrl_row->addWidget(tm_repeat_check_, 1);
+  layout->addLayout(ctrl_row);
+
+  // Duration setup box
+  auto *setup_group = new QGroupBox(QStringLiteral("Задати тривалість таймера"), page);
+  auto *setup_layout = new QHBoxLayout(setup_group);
+  setup_layout->setSpacing(10);
+
+  tm_hours_spin_ = new QSpinBox(setup_group);
+  tm_hours_spin_->setRange(0, 99);
+  tm_hours_spin_->setSuffix(QStringLiteral(" год"));
+  tm_hours_spin_->setMinimumHeight(34);
+
+  tm_minutes_spin_ = new QSpinBox(setup_group);
+  tm_minutes_spin_->setRange(0, 59);
+  tm_minutes_spin_->setValue(5);
+  tm_minutes_spin_->setSuffix(QStringLiteral(" хв"));
+  tm_minutes_spin_->setMinimumHeight(34);
+
+  tm_seconds_spin_ = new QSpinBox(setup_group);
+  tm_seconds_spin_->setRange(0, 59);
+  tm_seconds_spin_->setSuffix(QStringLiteral(" с"));
+  tm_seconds_spin_->setMinimumHeight(34);
+
+  auto *apply_spin_btn = new QPushButton(QStringLiteral("Встановити"), setup_group);
+  apply_spin_btn->setMinimumHeight(34);
+
+  tm_quick_edit_ = new QLineEdit(setup_group);
+  tm_quick_edit_->setPlaceholderText(
+    QStringLiteral("Швидкий ввід (напр.: 25m, 1h 15m, 05:30, 90s, 10хв) + Enter"));
+  tm_quick_edit_->setMinimumHeight(34);
+
+  setup_layout->addWidget(tm_hours_spin_);
+  setup_layout->addWidget(tm_minutes_spin_);
+  setup_layout->addWidget(tm_seconds_spin_);
+  setup_layout->addWidget(apply_spin_btn);
+  setup_layout->addWidget(tm_quick_edit_, 1);
+  layout->addWidget(setup_group);
+
+  // Quick Presets Grid
+  auto *presets_group = new QGroupBox(QStringLiteral("Швидкі пресети в один клік"), page);
+  auto *presets_grid = new QGridLayout(presets_group);
+  presets_grid->setSpacing(8);
+
   const auto presets = sw::core::CountdownTimer::default_presets();
   for (std::size_t i = 0; i < presets.size(); ++i) {
-    auto *button = new QPushButton(
-      QString::fromUtf8(presets[i].name.data(), static_cast<qsizetype>(presets[i].name.size())),
-      timer_page);
-    button->setCheckable(true);
-    button->setCursor(Qt::PointingHandCursor);
-    button->setToolTip(clock_text(presets[i].duration, false));
-    preset_group_->addButton(button, static_cast<int>(i));
-    preset_grid->addWidget(button, static_cast<int>(i) / 3, static_cast<int>(i) % 3);
+    const auto &preset = presets[i];
+    auto *btn = new QPushButton(
+      QString::fromUtf8(preset.name.data(), static_cast<qsizetype>(preset.name.size())),
+      presets_group);
+    btn->setMinimumHeight(36);
+    const auto dur = preset.duration;
+    QObject::connect(btn, &QPushButton::clicked, this, [this, dur]() {
+      timer_.set_target(dur);
+      sync_spinboxes_from_target(dur);
+      statusBar()->showMessage(QStringLiteral("Встановлено пресет таймера: ") +
+                                 QString::fromStdString(sw::core::format_digital(dur, true, false)),
+                               3000);
+    });
+    presets_grid->addWidget(btn, static_cast<int>(i / 3U), static_cast<int>(i % 3U));
   }
-  cycles_label_ = new QLabel(timer_page);
-  cycles_label_->setObjectName(QStringLiteral("sectionLabel"));
-  timer_layout->addLayout(duration_row);
-  timer_layout->addWidget(format_hint);
-  timer_layout->addLayout(preset_grid);
-  timer_layout->addWidget(cycles_label_);
-  timer_layout->addStretch(1);
-  pages_->addWidget(timer_page);
-  root->addWidget(pages_, 3);
+  layout->addWidget(presets_group);
 
-  status_label_ = new QLabel(QStringLiteral("Готово."), this);
-  status_label_->setObjectName(QStringLiteral("sectionLabel"));
-  status_label_->setWordWrap(true);
-  auto *hint =
-    new QLabel(QStringLiteral("Пробіл — старт/пауза    R — скинути    L — коло або автоповтор    "
-                              "1/2 — режим    C — тема    F — шрифт    +/− — 30 с    "
-                              "N — примітка    E — CSV    S — інтервал    Q — вихід"),
-               this);
-  hint->setObjectName(QStringLiteral("hintLabel"));
-  hint->setWordWrap(true);
-  root->addWidget(status_label_);
-  root->addWidget(hint);
+  // Live Adjustments
+  auto *adj_group =
+    new QGroupBox(QStringLiteral("Динамічна корекція часу (працює також під час відліку)"), page);
+  auto *adj_row = new QHBoxLayout(adj_group);
+  adj_row->setSpacing(8);
 
-  ensurePolished();
-  setMinimumSize(layout()->totalMinimumSize().expandedTo(QSize(960, 0)));
-
-  connect(csv_button, &QPushButton::clicked, this, [this] { export_laps(false); });
-  connect(md_button, &QPushButton::clicked, this, [this] { export_laps(true); });
-  connect(apply_button, &QPushButton::clicked, this, [this] { apply_duration(); });
-}
-
-void MainWindow::connect_signals() {
-  connect(mode_group_, &QButtonGroup::idClicked, this, [this](int id) {
-    mode_ = id == 1 ? Mode::Timer : Mode::Stopwatch;
-    sync_mode();
-    set_status(mode_ == Mode::Stopwatch ? QStringLiteral("Секундомір.")
-                                        : QStringLiteral("Таймер."));
-  });
-  connect(theme_combo_, &QComboBox::currentIndexChanged, this, [this](int index) {
-    if (index >= 0) {
-      board_->set_theme(static_cast<sw::gui::BoardTheme>(index));
-    }
-  });
-  connect(font_combo_, &QComboBox::currentIndexChanged, this, [this](int index) {
-    if (index >= 0) {
-      board_->set_font_style(static_cast<sw::gui::BoardFontStyle>(index));
-      if (index == static_cast<int>(sw::gui::BoardFontStyle::ElectroFontTTF) &&
-          !board_->has_electro_font()) {
-        font_combo_->setCurrentIndex(0);
-        set_status(QStringLiteral("Шрифт ElectroBoard 7 не вдалося завантажити."));
-      }
-    }
-  });
-  connect(run_button_, &QPushButton::clicked, this, [this] { toggle_run(); });
-  connect(reset_button_, &QPushButton::clicked, this, [this] { reset_active(); });
-  connect(lap_button_, &QPushButton::clicked, this, [this] { lap_or_repeat(); });
-  connect(repeat_button_, &QPushButton::toggled, this, [this](bool enabled) {
-    timer_.set_auto_repeat(enabled);
-    refresh_timer_labels();
-    set_status(enabled ? QStringLiteral("Автоповтор увімкнено.")
-                       : QStringLiteral("Автоповтор вимкнено."));
-  });
-  connect(plus_button_, &QPushButton::clicked, this,
-          [this] { nudge_timer(std::chrono::seconds{30}); });
-  connect(minus_button_, &QPushButton::clicked, this,
-          [this] { nudge_timer(std::chrono::seconds{-30}); });
-  connect(duration_edit_, &QLineEdit::returnPressed, this, [this] { apply_duration(); });
-  connect(preset_group_, &QButtonGroup::idClicked, this, [this](int id) { select_preset(id); });
-  connect(laps_table_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
-    if (rebuilding_laps_ || item == nullptr || item->column() != 4) {
-      return;
-    }
-    const QTableWidgetItem *number_item = laps_table_->item(item->row(), 0);
-    if (number_item == nullptr) {
-      return;
-    }
-    bool ok = false;
-    const qulonglong number = number_item->text().toULongLong(&ok);
-    if (!ok || number == 0) {
-      return;
-    }
-    (void)stopwatch_.set_lap_note(static_cast<std::size_t>(number),
-                                  item->text().trimmed().toStdString());
-  });
-
-  const auto bind = [this](const QKeySequence &sequence, const auto &handler) {
-    auto *shortcut = new QShortcut(sequence, this);
-    shortcut->setContext(Qt::WindowShortcut);
-    connect(shortcut, &QShortcut::activated, this, handler);
+  struct AdjustSpec {
+    const char *label;
+    std::chrono::milliseconds delta;
   };
-  bind(Qt::Key_R, [this] {
-    if (!typing_in_field()) {
-      reset_active();
-    }
-  });
-  bind(Qt::Key_L, [this] {
-    if (!typing_in_field()) {
-      lap_or_repeat();
-    }
-  });
-  bind(Qt::Key_1, [this] {
-    if (!typing_in_field()) {
-      mode_ = Mode::Stopwatch;
-      sync_mode();
-      set_status(QStringLiteral("Секундомір."));
-    }
-  });
-  bind(Qt::Key_2, [this] {
-    if (!typing_in_field()) {
-      mode_ = Mode::Timer;
-      sync_mode();
-      set_status(QStringLiteral("Таймер."));
-    }
-  });
-  bind(Qt::Key_C, [this] {
-    if (!typing_in_field()) {
-      cycle_theme(1);
-    }
-  });
-  bind(Qt::Key_F, [this] {
-    if (!typing_in_field()) {
-      cycle_font(1);
-    }
-  });
-  bind(Qt::Key_Plus, [this] {
-    if (!typing_in_field()) {
-      nudge_timer(std::chrono::seconds{30});
-    }
-  });
-  bind(Qt::Key_Equal, [this] {
-    if (!typing_in_field()) {
-      nudge_timer(std::chrono::seconds{30});
-    }
-  });
-  bind(Qt::Key_Minus, [this] {
-    if (!typing_in_field()) {
-      nudge_timer(std::chrono::seconds{-30});
-    }
-  });
-  bind(Qt::Key_N, [this] {
-    if (!typing_in_field()) {
-      edit_last_note();
-    }
-  });
-  bind(Qt::Key_E, [this] {
-    if (!typing_in_field()) {
-      export_laps(false);
-    }
-  });
-  bind(Qt::Key_S, [this] {
-    if (!typing_in_field()) {
-      mode_ = Mode::Timer;
-      sync_mode();
-      duration_edit_->setFocus();
-      duration_edit_->selectAll();
-    }
-  });
-  bind(Qt::Key_Q, [this] {
-    if (!typing_in_field()) {
-      close();
-    }
-  });
-  bind(QKeySequence::Quit, [this] { close(); });
-  bind(Qt::Key_Escape, [this] {
-    if (QWidget *focused = QApplication::focusWidget(); focused != nullptr && focused != this) {
-      focused->clearFocus();
-      setFocus();
-    }
-  });
+  constexpr std::array<AdjustSpec, 7> kAdjusts = {{
+    {.label = "-1 хв", .delta = std::chrono::minutes{-1}},
+    {.label = "-30 с", .delta = std::chrono::seconds{-30}},
+    {.label = "-10 с", .delta = std::chrono::seconds{-10}},
+    {.label = "+10 с", .delta = std::chrono::seconds{10}},
+    {.label = "+30 с", .delta = std::chrono::seconds{30}},
+    {.label = "+1 хв", .delta = std::chrono::minutes{1}},
+    {.label = "+5 хв", .delta = std::chrono::minutes{5}},
+  }};
+
+  for (const auto &spec : kAdjusts) {
+    auto *btn = new QPushButton(QString::fromUtf8(spec.label), adj_group);
+    btn->setMinimumHeight(34);
+    const auto delta = spec.delta;
+    QObject::connect(btn, &QPushButton::clicked, this, [this, delta]() {
+      timer_.add_time(delta);
+      if (timer_.state() == sw::core::TimerState::Idle) {
+        sync_spinboxes_from_target(timer_.target());
+      }
+    });
+    adj_row->addWidget(btn);
+  }
+  layout->addWidget(adj_group);
+  layout->addStretch(1);
+
+  QObject::connect(tm_start_btn_, &QPushButton::clicked, this, &MainWindow::on_timer_toggle);
+  QObject::connect(tm_reset_btn_, &QPushButton::clicked, this, &MainWindow::on_timer_reset);
+  QObject::connect(tm_restart_btn_, &QPushButton::clicked, this, &MainWindow::on_timer_restart);
+  QObject::connect(tm_repeat_check_, &QCheckBox::toggled, this,
+                   [this](bool checked) { timer_.set_auto_repeat(checked); });
+  QObject::connect(apply_spin_btn, &QPushButton::clicked, this,
+                   &MainWindow::apply_spinbox_duration);
+  QObject::connect(tm_quick_edit_, &QLineEdit::returnPressed, this,
+                   &MainWindow::apply_quick_text_duration);
+
+  return page;
 }
 
-bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
-  if (event->type() == QEvent::KeyPress) {
-    const auto *key = static_cast<const QKeyEvent *>(event);
-    if (key->key() == Qt::Key_Space && !key->isAutoRepeat() && !typing_in_field() &&
-        qobject_cast<QAbstractButton *>(QApplication::focusWidget()) == nullptr) {
-      toggle_run();
-      return true;
+void MainWindow::setup_shortcuts() {
+  auto *space_sc = new QShortcut(QKeySequence(Qt::Key_Space), this);
+  QObject::connect(space_sc, &QShortcut::activated, this, [this]() {
+    if (active_tab_ == ActiveTab::Stopwatch) {
+      on_stopwatch_toggle();
+    } else {
+      on_timer_toggle();
     }
-  }
-  return QWidget::eventFilter(watched, event);
+  });
+
+  auto *lap_sc = new QShortcut(QKeySequence(Qt::Key_L), this);
+  QObject::connect(lap_sc, &QShortcut::activated, this, [this]() {
+    if (active_tab_ == ActiveTab::Stopwatch) {
+      on_stopwatch_lap();
+    } else {
+      tm_repeat_check_->toggle();
+    }
+  });
+
+  auto *reset_sc = new QShortcut(QKeySequence(Qt::Key_R), this);
+  QObject::connect(reset_sc, &QShortcut::activated, this, [this]() {
+    if (active_tab_ == ActiveTab::Stopwatch) {
+      on_stopwatch_reset();
+    } else {
+      on_timer_reset();
+    }
+  });
+
+  auto *tab1_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+1")), this);
+  QObject::connect(tab1_sc, &QShortcut::activated, this,
+                   [this]() { switch_tab(ActiveTab::Stopwatch); });
+
+  auto *tab2_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+2")), this);
+  QObject::connect(tab2_sc, &QShortcut::activated, this,
+                   [this]() { switch_tab(ActiveTab::Timer); });
 }
 
-void MainWindow::load_settings() {
-  theme_combo_->setCurrentIndex(0);
-  font_combo_->setCurrentIndex(1);
-  duration_edit_->setText(clock_text(timer_.target(), false));
-  board_->set_theme(sw::gui::BoardTheme::Emerald);
-  board_->set_font_style(sw::gui::BoardFontStyle::ElectroFontTTF);
-  if (!board_->has_electro_font()) {
-    font_combo_->setCurrentIndex(0);
-    board_->set_font_style(sw::gui::BoardFontStyle::Vector7Segment);
-  }
-  if (!persist_settings_) {
-    return;
-  }
-
-  QSettings settings(QStringLiteral("StopWatch"), QStringLiteral("StopWatch"));
-  const int theme = std::clamp(settings.value(QStringLiteral("theme"), 0).toInt(), 0, 3);
-  const int font = std::clamp(settings.value(QStringLiteral("font"), 1).toInt(), 0, 2);
-  theme_combo_->setCurrentIndex(theme);
-  font_combo_->setCurrentIndex(font);
-  board_->set_theme(static_cast<sw::gui::BoardTheme>(theme));
-  board_->set_font_style(static_cast<sw::gui::BoardFontStyle>(font));
-  if (font == static_cast<int>(sw::gui::BoardFontStyle::ElectroFontTTF) &&
-      !board_->has_electro_font()) {
-    font_combo_->setCurrentIndex(0);
-    board_->set_font_style(sw::gui::BoardFontStyle::Vector7Segment);
-  }
-
-  const qint64 stored_ms = settings.value(QStringLiteral("timer_ms"), 5LL * 60 * 1000).toLongLong();
-  if (stored_ms > 0 && stored_ms <= 100LL * 60 * 60 * 1000) {
-    timer_.set_target(std::chrono::milliseconds{stored_ms});
-    duration_edit_->setText(clock_text(timer_.target(), false));
-  }
-  const QByteArray geometry = settings.value(QStringLiteral("geometry")).toByteArray();
-  if (!geometry.isEmpty()) {
-    restoreGeometry(geometry);
-  }
-  if (width() < minimumWidth() || height() < minimumHeight()) {
-    resize(std::max(width(), minimumWidth()), std::max(height(), minimumHeight()));
-  }
-}
-
-void MainWindow::save_settings() const {
-  if (!persist_settings_) {
-    return;
-  }
-  QSettings settings(QStringLiteral("StopWatch"), QStringLiteral("StopWatch"));
-  settings.setValue(QStringLiteral("theme"), theme_combo_->currentIndex());
-  settings.setValue(QStringLiteral("font"), font_combo_->currentIndex());
-  settings.setValue(QStringLiteral("timer_ms"), static_cast<qint64>(timer_.target().count()));
-  settings.setValue(QStringLiteral("geometry"), saveGeometry());
-}
-
-void MainWindow::closeEvent(QCloseEvent *event) {
-  save_settings();
-  QWidget::closeEvent(event);
+void MainWindow::switch_tab(ActiveTab tab) {
+  active_tab_ = tab;
+  const bool is_sw = (tab == ActiveTab::Stopwatch);
+  tab_sw_btn_->setChecked(is_sw);
+  tab_tm_btn_->setChecked(!is_sw);
+  pages_stack_->setCurrentIndex(is_sw ? 0 : 1);
+  on_tick();
 }
 
 void MainWindow::on_tick() {
-  const bool finished_now = timer_.update();
-  if (finished_now && timer_.auto_repeat()) {
-    play_alarm(false);
-    set_status(QStringLiteral("Цикл %1.").arg(timer_.completed_cycles()));
-    refresh_timer_labels();
-  } else if (finished_now) {
-    alarm_latched_ = true;
-    alarm_beeps_left_ = 4;
-    play_alarm(true);
-    set_status(QStringLiteral("Час вийшов."));
-    refresh_timer_labels();
-  } else if (!timer_.is_finished() && alarm_latched_) {
-    silence_alarm();
+  if (timer_.update()) {
+    if (sound_check_->isChecked()) {
+      QApplication::beep();
+    }
+    if (tray_icon_ != nullptr && tray_icon_->isVisible()) {
+      tray_icon_->showMessage(QStringLiteral("⏳ Таймер завершено!"),
+                              QStringLiteral("Заданий час (%1) вийшов.")
+                                .arg(QString::fromStdString(
+                                  sw::core::format_digital(timer_.active_target(), true, false))),
+                              QSystemTrayIcon::Information, 5000);
+    }
+    statusBar()->showMessage(QStringLiteral("🔔 ЧАС ТАЙМЕРА ВИЙШОВ!"), 8000);
   }
 
-  refresh_board();
-  if (mode_ == Mode::Timer) {
-    refresh_timer_labels();
+  // Decide which timer to show on the mini-window if one of them is actively running
+  bool show_sw_on_board = (active_tab_ == ActiveTab::Stopwatch);
+  bool show_sw_on_mini = show_sw_on_board;
+  if (stopwatch_.is_running() && !timer_.is_running() && !timer_.is_finished()) {
+    show_sw_on_mini = true;
+  } else if ((timer_.is_running() || timer_.is_finished()) && !stopwatch_.is_running()) {
+    show_sw_on_mini = false;
+  }
+
+  auto update_board_instance = [this](DigitalBoardWidget *target_board, bool for_stopwatch) {
+    if (target_board == nullptr) {
+      return;
+    }
+    if (for_stopwatch) {
+      target_board->set_mode_title(QStringLiteral("СЕКУНДОМІР // CHRONO"));
+      const auto state = stopwatch_.state();
+      if (state == sw::core::StopwatchState::Running) {
+        target_board->set_status_text(QStringLiteral("АКТИВНИЙ"), true, false);
+      } else if (state == sw::core::StopwatchState::Paused) {
+        target_board->set_status_text(QStringLiteral("ПАУЗА"), false, false);
+      } else {
+        target_board->set_status_text(QStringLiteral("ГОТОВИЙ"), false, false);
+      }
+
+      QString main_str;
+      QString millis_str;
+      split_digital_for_board(stopwatch_.elapsed(), main_str, millis_str);
+      target_board->set_main_time(main_str, millis_str);
+
+      const QString cur_lap =
+        QString::fromStdString(sw::core::format_digital(stopwatch_.current_lap_elapsed()));
+      target_board->set_sub_left(QStringLiteral("ПОТОЧНЕ КОЛО: ") + cur_lap);
+
+      if (const auto stats = stopwatch_.statistics(); stats.has_value()) {
+        target_board->set_sub_right(QStringLiteral("КІЛ: %1  │  НАЙКРАЩЕ: #%2 (%3)")
+                                      .arg(stats->count)
+                                      .arg(stats->fastest_lap_number)
+                                      .arg(QString::fromStdString(sw::core::format_digital(
+                                        stats->fastest_split, false, true))));
+      } else {
+        target_board->set_sub_right(QStringLiteral("КІЛ: 0"));
+      }
+      target_board->set_progress(0.0, false);
+    } else {
+      target_board->set_mode_title(QStringLiteral("ТАЙМЕР // COUNTDOWN"));
+      const auto state = timer_.state();
+      const bool finished = (state == sw::core::TimerState::Finished);
+      const auto disp_ms = finished ? timer_.overtime() : timer_.remaining();
+
+      if (state == sw::core::TimerState::Running) {
+        target_board->set_status_text(QStringLiteral("ВІДЛІК"), true, false);
+      } else if (state == sw::core::TimerState::Paused) {
+        target_board->set_status_text(QStringLiteral("ПАУЗА"), false, false);
+      } else if (finished) {
+        const bool flash_on = ((disp_ms.count() / 350) % 2) == 0;
+        target_board->set_status_text(QStringLiteral("ЧАС ВИЙШОВ!"), true, flash_on);
+      } else {
+        target_board->set_status_text(QStringLiteral("ГОТОВИЙ"), false, false);
+      }
+
+      QString main_str;
+      QString millis_str;
+      split_digital_for_board(disp_ms, main_str, millis_str);
+      target_board->set_main_time(main_str, millis_str, finished ? QStringLiteral("+") : QString());
+
+      target_board->set_sub_left(
+        QStringLiteral("ЦІЛЬ: ") +
+        QString::fromStdString(sw::core::format_digital(timer_.active_target(), true, false)));
+      target_board->set_sub_right(QStringLiteral("ЦИКЛІВ: %1  │  ПРОГРЕС: %2%")
+                                    .arg(timer_.completed_cycles())
+                                    .arg(timer_.progress() * 100.0, 0, 'f', 1));
+      target_board->set_progress(timer_.progress(), true);
+    }
+  };
+
+  update_board_instance(board_, show_sw_on_board);
+  if (mini_window_ != nullptr) {
+    update_board_instance(mini_window_->board(), show_sw_on_mini);
+    const bool mini_running = show_sw_on_mini ? stopwatch_.is_running() : timer_.is_running();
+    mini_window_->update_controls(mini_running, show_sw_on_mini);
+  }
+
+  if (tray_icon_ != nullptr) {
+    if (show_sw_on_mini) {
+      tray_icon_->setToolTip(
+        QStringLiteral("Секундомір: ") +
+        QString::fromStdString(sw::core::format_digital(stopwatch_.elapsed(), true, false)));
+    } else {
+      tray_icon_->setToolTip(
+        QStringLiteral("Таймер: ") +
+        QString::fromStdString(sw::core::format_digital(timer_.remaining(), true, false)));
+    }
+  }
+
+  // Update button captions
+  sw_start_btn_->setText(stopwatch_.is_running() ? QStringLiteral("⏸ Пауза [Space]")
+                                                 : QStringLiteral("▶ Старт [Space]"));
+  sw_lap_btn_->setEnabled(stopwatch_.state() != sw::core::StopwatchState::Idle);
+
+  tm_start_btn_->setText(timer_.is_running() ? QStringLiteral("⏸ Пауза [Space]")
+                                             : QStringLiteral("▶ Старт відліку [Space]"));
+}
+
+void MainWindow::on_stopwatch_toggle() {
+  stopwatch_.toggle();
+  on_tick();
+}
+
+void MainWindow::on_stopwatch_lap() {
+  const std::string note = sw_note_edit_->text().trimmed().toStdString();
+  if (const auto rec = stopwatch_.lap(note); rec.has_value()) {
+    sw_note_edit_->clear();
+    refresh_laps_table();
+    statusBar()->showMessage(
+      QStringLiteral("Зафіксовано Коло #%1 (%2)")
+        .arg(rec->number)
+        .arg(QString::fromStdString(sw::core::format_digital(rec->split, false, true))),
+      3000);
   }
 }
 
-void MainWindow::refresh_board() {
-  const bool timer_mode = mode_ == Mode::Timer;
-  QString status;
-  bool active = false;
-  bool alert = false;
-  ClockParts parts;
-  if (!timer_mode) {
-    board_->set_mode_title(QStringLiteral("СЕКУНДОМІР"));
-    parts = split_clock(stopwatch_.elapsed());
-    if (stopwatch_.is_running()) {
-      status = QStringLiteral("АКТИВНИЙ");
-      active = true;
-    } else if (stopwatch_.state() == sw::core::StopwatchState::Paused) {
-      status = QStringLiteral("ПАУЗА");
-    } else {
-      status = QStringLiteral("ГОТОВИЙ");
-    }
-    board_->set_sub_left(
-      QStringLiteral("ПОТОЧНЕ КОЛО   %1").arg(clock_text(stopwatch_.current_lap_elapsed(), true)));
-    if (const auto stats = stopwatch_.statistics(); stats.has_value()) {
-      board_->set_sub_right(
-        QStringLiteral("КІЛ %1    КРАЩЕ #%2").arg(stats->count).arg(stats->fastest_lap_number));
-    } else {
-      board_->set_sub_right(QStringLiteral("КІЛ 0"));
-    }
-    board_->set_progress(0.0, false);
-    run_button_->setText(stopwatch_.is_running() ? QStringLiteral("Пауза")
-                                                 : QStringLiteral("Старт"));
-  } else {
-    board_->set_mode_title(QStringLiteral("ТАЙМЕР"));
-    alert = timer_.is_finished();
-    active = timer_.is_running() || timer_.is_overtime_running();
-    if (timer_.is_overtime_running()) {
-      status = QStringLiteral("ПЕРЕБІГ");
-      parts = split_clock(timer_.overtime(), QStringLiteral("+"));
-    } else if (timer_.is_finished()) {
-      status = QStringLiteral("ЧАС ВИЙШОВ");
-      parts = split_clock(timer_.overtime(), QStringLiteral("+"));
-    } else if (timer_.is_running()) {
-      status = QStringLiteral("ВІДЛІК");
-      parts = split_clock(timer_.remaining());
-    } else if (timer_.state() == sw::core::TimerState::Paused) {
-      status = QStringLiteral("ПАУЗА");
-      parts = split_clock(timer_.remaining());
-    } else {
-      status = QStringLiteral("ГОТОВИЙ");
-      parts = split_clock(timer_.remaining());
-    }
-    board_->set_sub_left(
-      QStringLiteral("ЦІЛЬ   %1").arg(clock_text(timer_.active_target(), false)));
-    board_->set_sub_right(QStringLiteral("ЦИКЛІВ %1    %2%")
-                            .arg(timer_.completed_cycles())
-                            .arg(timer_.progress() * 100.0, 0, 'f', 0));
-    board_->set_progress(timer_.progress(), true);
-    run_button_->setText(active ? QStringLiteral("Пауза") : QStringLiteral("Старт"));
-  }
-  board_->set_status_text(status, active, alert);
-  board_->set_main_time(parts.main, parts.millis, parts.prefix);
-
-  const QString next_title = timer_mode
-                               ? QStringLiteral("Таймер — %1%2").arg(parts.prefix, parts.main)
-                               : QStringLiteral("Секундомір — %1").arg(parts.main);
-  if (windowTitle() != next_title) {
-    setWindowTitle(next_title);
-  }
+void MainWindow::on_stopwatch_reset() {
+  stopwatch_.reset();
+  refresh_laps_table();
+  on_tick();
 }
 
-void MainWindow::refresh_laps() {
-  rebuilding_laps_ = true;
-  const QSignalBlocker blocker(laps_table_);
+void MainWindow::refresh_laps_table() {
+  updating_table_ = true;
   const auto &laps = stopwatch_.laps();
   const auto stats = stopwatch_.statistics();
-  const bool colorize = stats.has_value() && stats->count >= 2U;
-  laps_table_->setRowCount(static_cast<int>(laps.size()));
-  int row = 0;
-  for (auto it = laps.rbegin(); it != laps.rend(); ++it, ++row) {
-    const QStringList cells = {
-      QString::number(it->number),
-      QString::fromStdString(sw::core::format_digital(it->split, false, true)),
-      QString::fromStdString(sw::core::format_digital(it->total, false, true)),
-      QString::fromStdString(sw::core::format_delta(it->delta)),
-      QString::fromStdString(it->note),
-    };
-    QColor tint;
-    if (colorize && it->number == stats->fastest_lap_number) {
-      tint = QColor(QStringLiteral("#9dffc8"));
-    } else if (colorize && it->number == stats->slowest_lap_number) {
-      tint = QColor(QStringLiteral("#ffb3c0"));
-    }
-    for (int column = 0; column < cells.size(); ++column) {
-      auto *item = new QTableWidgetItem(cells.at(column));
-      item->setTextAlignment(column == 4 ? (Qt::AlignLeft | Qt::AlignVCenter) : Qt::AlignCenter);
-      Qt::ItemFlags flags = Qt::ItemIsSelectable | Qt::ItemIsEnabled;
-      if (column == 4) {
-        flags |= Qt::ItemIsEditable;
-      }
-      item->setFlags(flags);
-      if (tint.isValid()) {
-        item->setForeground(tint);
-      }
-      laps_table_->setItem(row, column, item);
-    }
-  }
 
   if (stats.has_value()) {
-    stats_label_->setText(
-      QStringLiteral("Кіл: %1    найкраще #%2 (%3)    найгірше #%4 (%5)    середнє %6")
-        .arg(stats->count)
+    stat_count_lbl_->setText(QStringLiteral("Кіл: %1").arg(stats->count));
+    stat_best_lbl_->setText(
+      QStringLiteral("⚡ Найшвидше: #%1 (%2)")
         .arg(stats->fastest_lap_number)
-        .arg(QString::fromStdString(sw::core::format_digital(stats->fastest_split, false, true)))
+        .arg(QString::fromStdString(sw::core::format_digital(stats->fastest_split, false, true))));
+    stat_worst_lbl_->setText(
+      QStringLiteral("🐢 Найповільніше: #%1 (%2)")
         .arg(stats->slowest_lap_number)
-        .arg(QString::fromStdString(sw::core::format_digital(stats->slowest_split, false, true)))
+        .arg(QString::fromStdString(sw::core::format_digital(stats->slowest_split, false, true))));
+    stat_avg_lbl_->setText(
+      QStringLiteral("📊 Середнє: %1")
         .arg(QString::fromStdString(sw::core::format_digital(stats->average_split, false, true))));
   } else {
-    stats_label_->setText(QStringLiteral("Кіл ще немає."));
+    stat_count_lbl_->setText(QStringLiteral("Кіл: 0"));
+    stat_best_lbl_->setText(QStringLiteral("⚡ Найшвидше: —"));
+    stat_worst_lbl_->setText(QStringLiteral("🐢 Найповільніше: —"));
+    stat_avg_lbl_->setText(QStringLiteral("📊 Середнє: —"));
   }
-  rebuilding_laps_ = false;
-}
 
-void MainWindow::refresh_timer_labels() {
-  const QSignalBlocker blocker(repeat_button_);
-  repeat_button_->setChecked(timer_.auto_repeat());
-  cycles_label_->setText(
-    QStringLiteral("Циклів: %1, автоповтор %2")
-      .arg(timer_.completed_cycles())
-      .arg(timer_.auto_repeat() ? QStringLiteral("увімкнено") : QStringLiteral("вимкнено")));
-}
+  laps_table_->setRowCount(static_cast<int>(laps.size()));
 
-void MainWindow::sync_mode() {
-  {
-    const QSignalBlocker block_stopwatch(stopwatch_mode_button_);
-    const QSignalBlocker block_timer(timer_mode_button_);
-    stopwatch_mode_button_->setChecked(mode_ == Mode::Stopwatch);
-    timer_mode_button_->setChecked(mode_ == Mode::Timer);
-  }
-  const bool timer_mode = mode_ == Mode::Timer;
-  lap_button_->setVisible(!timer_mode);
-  repeat_button_->setVisible(timer_mode);
-  plus_button_->setVisible(timer_mode);
-  minus_button_->setVisible(timer_mode);
-  pages_->setCurrentIndex(timer_mode ? 1 : 0);
-  refresh_board();
-}
+  for (std::size_t idx = 0; idx < laps.size(); ++idx) {
+    // Display newest lap at the top (row 0)
+    const auto &lap = laps[laps.size() - 1U - idx];
+    const int row = static_cast<int>(idx);
 
-void MainWindow::set_status(const QString &text) { status_label_->setText(text); }
+    auto make_ro_item = [](const QString &txt) {
+      auto *it = new QTableWidgetItem(txt);
+      it->setFlags(it->flags() & ~Qt::ItemIsEditable);
+      it->setTextAlignment(Qt::AlignCenter);
+      return it;
+    };
 
-void MainWindow::show_about() {
-  QMessageBox box(this);
-  box.setWindowTitle(QStringLiteral("Про StopWatch"));
-  box.setTextFormat(Qt::RichText);
-  box.setTextInteractionFlags(Qt::TextBrowserInteraction);
-  box.setText(
-    QStringLiteral("<p><b>StopWatch %1</b></p>"
-                   "<p>Секундомір і таймер.</p>"
-                   "<p>Код і шрифт ElectroBoard 7 — "
-                   "<a href=\"https://www.gnu.org/licenses/gpl-3.0.html\">GNU GPL версії 3</a> "
-                   "або новішої.</p>"
-                   "<p>Вікно зібране з Qt %2, "
-                   "<a href=\"https://www.gnu.org/licenses/lgpl-3.0.html\">GNU LGPL 3</a>. "
-                   "Бібліотеки Qt підключаються динамічно і в цей репозиторій не входять. "
-                   "Код Qt: <a href=\"https://download.qt.io\">download.qt.io</a>. "
-                   "<a href=\"https://doc.qt.io/qt-6/licenses-used-in-qt.html\">Ліцензії "
-                   "компонентів Qt</a>.</p>")
-      .arg(QStringLiteral(STOPWATCH_VERSION), QLatin1String(qVersion())));
-  if (auto *label = box.findChild<QLabel *>(QStringLiteral("qt_msgbox_label"))) {
-    label->setTextInteractionFlags(Qt::TextBrowserInteraction);
-    label->setOpenExternalLinks(true);
-  }
-  auto *about_qt = box.addButton(QStringLiteral("Про Qt…"), QMessageBox::ActionRole);
-  box.addButton(QMessageBox::Close);
-  box.exec();
-  if (box.clickedButton() == about_qt) {
-    QMessageBox::aboutQt(this);
-  }
-}
+    auto *num_item = make_ro_item(QStringLiteral("#%1").arg(lap.number));
+    num_item->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(lap.number));
 
-void MainWindow::toggle_run() {
-  if (mode_ == Mode::Stopwatch) {
-    const bool was_running = stopwatch_.is_running();
-    stopwatch_.toggle();
-    set_status(was_running ? QStringLiteral("Секундомір на паузі.")
-                           : QStringLiteral("Секундомір запущено."));
-  } else {
-    if (timer_.is_finished()) {
-      silence_alarm();
+    auto *split_item =
+      make_ro_item(QString::fromStdString(sw::core::format_digital(lap.split, true, true)));
+    auto *total_item =
+      make_ro_item(QString::fromStdString(sw::core::format_digital(lap.total, true, true)));
+    auto *delta_item = make_ro_item(QString::fromStdString(sw::core::format_delta(lap.delta)));
+
+    auto *note_item = new QTableWidgetItem(QString::fromStdString(lap.note));
+
+    if (stats.has_value() && stats->count >= 2U) {
+      if (lap.number == stats->fastest_lap_number) {
+        const QColor best_fg(0, 255, 136);
+        num_item->setForeground(best_fg);
+        split_item->setForeground(best_fg);
+      } else if (lap.number == stats->slowest_lap_number) {
+        const QColor worst_fg(255, 85, 115);
+        num_item->setForeground(worst_fg);
+        split_item->setForeground(worst_fg);
+      }
     }
-    const bool was_live = timer_.is_running() || timer_.is_overtime_running();
-    timer_.toggle();
-    if (was_live) {
-      set_status(timer_.is_finished() ? QStringLiteral("Перебіг зупинено.")
-                                      : QStringLiteral("Таймер на паузі."));
-    } else {
-      set_status(QStringLiteral("Відлік запущено."));
-    }
-    refresh_timer_labels();
+
+    laps_table_->setItem(row, 0, num_item);
+    laps_table_->setItem(row, 1, split_item);
+    laps_table_->setItem(row, 2, total_item);
+    laps_table_->setItem(row, 3, delta_item);
+    laps_table_->setItem(row, 4, note_item);
   }
-  refresh_board();
+  updating_table_ = false;
 }
 
-void MainWindow::reset_active() {
-  if (mode_ == Mode::Stopwatch) {
-    stopwatch_.reset();
-    refresh_laps();
-    set_status(QStringLiteral("Секундомір скинуто."));
-  } else {
-    timer_.reset();
-    silence_alarm();
-    refresh_timer_labels();
-    set_status(QStringLiteral("Таймер скинуто до %1.").arg(clock_text(timer_.target(), false)));
-  }
-  refresh_board();
-}
-
-void MainWindow::lap_or_repeat() {
-  if (mode_ == Mode::Timer) {
-    repeat_button_->toggle();
-    return;
-  }
-  if (const auto record = stopwatch_.lap(); record.has_value()) {
-    refresh_laps();
-    set_status(
-      QStringLiteral("Коло #%1: %2")
-        .arg(record->number)
-        .arg(QString::fromStdString(sw::core::format_digital(record->split, false, true))));
-  } else {
-    set_status(QStringLiteral("Секундомір не запущено."));
-  }
-  refresh_board();
-}
-
-void MainWindow::apply_duration() {
-  const auto parsed = sw::core::parse_duration(duration_edit_->text().trimmed().toStdString());
-  if (!parsed.has_value() || parsed->count() <= 0) {
-    set_status(QStringLiteral("Не розпізнано час."));
-    return;
-  }
-  timer_.set_target(*parsed);
-  clear_checks(preset_group_);
-  silence_alarm();
-  duration_edit_->setText(clock_text(timer_.target(), false));
-  mode_ = Mode::Timer;
-  sync_mode();
-  refresh_timer_labels();
-  set_status(QStringLiteral("Таймер: %1.").arg(clock_text(timer_.target(), false)));
-}
-
-void MainWindow::nudge_timer(std::chrono::milliseconds delta) {
-  mode_ = Mode::Timer;
-  timer_.add_time(delta);
-  clear_checks(preset_group_);
-  if (!timer_.is_finished()) {
-    silence_alarm();
-  }
-  if (timer_.state() == sw::core::TimerState::Idle) {
-    duration_edit_->setText(clock_text(timer_.target(), false));
-  }
-  sync_mode();
-  refresh_timer_labels();
-  const QString sign = delta.count() >= 0 ? QStringLiteral("+") : QStringLiteral("−");
-  const auto magnitude = delta.count() >= 0 ? delta : -delta;
-  set_status(QStringLiteral("Таймер %1%2.")
-               .arg(sign, QString::fromStdString(sw::core::format_compact(magnitude))));
-}
-
-void MainWindow::select_preset(int index) {
-  const auto presets = sw::core::CountdownTimer::default_presets();
-  if (index < 0 || static_cast<std::size_t>(index) >= presets.size()) {
-    return;
-  }
-  const auto &preset = presets[static_cast<std::size_t>(index)];
-  timer_.set_target(preset.duration);
-  silence_alarm();
-  duration_edit_->setText(clock_text(timer_.target(), false));
-  mode_ = Mode::Timer;
-  sync_mode();
-  refresh_timer_labels();
-  set_status(QStringLiteral("%1.").arg(
-    QString::fromUtf8(preset.name.data(), static_cast<qsizetype>(preset.name.size()))));
-}
-
-void MainWindow::edit_last_note() {
+void MainWindow::copy_laps_markdown() {
   if (stopwatch_.laps().empty()) {
-    set_status(QStringLiteral("Немає кіл."));
+    statusBar()->showMessage(QStringLiteral("Немає кіл для копіювання."), 3000);
     return;
   }
-  mode_ = Mode::Stopwatch;
-  sync_mode();
-  laps_table_->setFocus();
-  laps_table_->setCurrentCell(0, 4);
-  if (QTableWidgetItem *item = laps_table_->item(0, 4); item != nullptr) {
-    laps_table_->editItem(item);
-  }
+  QApplication::clipboard()->setText(QString::fromStdString(stopwatch_.export_markdown()));
+  statusBar()->showMessage(QStringLiteral("Таблицю кіл (Markdown) скопійовано в буфер обміну!"),
+                           3000);
 }
 
-void MainWindow::export_laps(bool markdown) {
+void MainWindow::copy_laps_csv() {
   if (stopwatch_.laps().empty()) {
-    set_status(QStringLiteral("Немає кіл для експорту."));
+    statusBar()->showMessage(QStringLiteral("Немає кіл для копіювання."), 3000);
     return;
   }
-  const QString suggestion =
-    markdown ? QStringLiteral("stopwatch_laps.md") : QStringLiteral("stopwatch_laps.csv");
-  const QString filter =
-    markdown ? QStringLiteral("Markdown (*.md)") : QStringLiteral("CSV (*.csv)");
-  const QString path =
-    QFileDialog::getSaveFileName(this, QStringLiteral("Експорт кіл"), suggestion, filter);
+  QApplication::clipboard()->setText(QString::fromStdString(stopwatch_.export_csv()));
+  statusBar()->showMessage(QStringLiteral("Таблицю кіл (CSV) скопійовано в буфер обміну!"), 3000);
+}
+
+void MainWindow::export_laps_csv_file() {
+  if (stopwatch_.laps().empty()) {
+    QMessageBox::information(this, QStringLiteral("Експорт CSV"),
+                             QStringLiteral("Спочатку зафіксуйте хоча б одне коло секундоміра."));
+    return;
+  }
+  const QString path = QFileDialog::getSaveFileName(
+    this, QStringLiteral("Зберегти таблицю кіл"), QStringLiteral("stopwatch_laps.csv"),
+    QStringLiteral("CSV Files (*.csv);;All Files (*)"));
   if (path.isEmpty()) {
     return;
   }
-  QFile file(path);
-  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-    set_status(QStringLiteral("Не вдалося записати файл."));
-    return;
-  }
-  const std::string payload = markdown ? stopwatch_.export_markdown() : stopwatch_.export_csv();
-  if (file.write(payload.data(), static_cast<qsizetype>(payload.size())) < 0) {
-    set_status(QStringLiteral("Не вдалося записати файл."));
-    return;
-  }
-  set_status(QStringLiteral("Збережено: %1").arg(path));
+  std::ofstream out(path.toStdString());
+  out << stopwatch_.export_csv();
+  statusBar()->showMessage(QStringLiteral("Збережено у файл: ") + path, 4000);
 }
 
-void MainWindow::cycle_theme(int step) {
-  const int count = theme_combo_->count();
-  if (count <= 0) {
-    return;
-  }
-  int next = theme_combo_->currentIndex() + step;
-  next %= count;
-  if (next < 0) {
-    next += count;
-  }
-  theme_combo_->setCurrentIndex(next);
-}
-
-void MainWindow::cycle_font(int step) {
-  const int count = font_combo_->count();
-  if (count <= 0) {
-    return;
-  }
-  int next = font_combo_->currentIndex() + step;
-  next %= count;
-  if (next < 0) {
-    next += count;
-  }
-  font_combo_->setCurrentIndex(next);
-}
-
-bool MainWindow::typing_in_field() const {
-  const QWidget *focused = QApplication::focusWidget();
-  return qobject_cast<const QLineEdit *>(focused) != nullptr;
-}
-
-namespace {
-
-void append_u16(QByteArray &out, unsigned value) {
-  out.append(static_cast<char>(static_cast<unsigned char>(value & 0xFFU)));
-  out.append(static_cast<char>(static_cast<unsigned char>((value >> 8U) & 0xFFU)));
-}
-
-void append_u32(QByteArray &out, unsigned value) {
-  append_u16(out, value & 0xFFFFU);
-  append_u16(out, (value >> 16U) & 0xFFFFU);
-}
-
-[[nodiscard]] QByteArray make_alarm_wav() {
-  constexpr int kRate = 22050;
-  constexpr int kFrames = kRate * 7 / 10;
-  QByteArray pcm(kFrames * 2, '\0');
-  auto *samples = reinterpret_cast<qint16 *>(pcm.data());
-  for (int i = 0; i < kFrames; ++i) {
-    const double time = static_cast<double>(i) / static_cast<double>(kRate);
-    const double freq = i < kFrames / 2 ? 880.0 : 1174.0;
-    const double attack = std::min(1.0, static_cast<double>(i) / 280.0);
-    const double release = std::min(1.0, static_cast<double>(kFrames - i) / 2400.0);
-    const double sample = std::sin(6.283185307179586 * freq * time) * attack * release * 0.8;
-    const int value = static_cast<int>(std::lround(std::clamp(sample, -1.0, 1.0) * 32767.0));
-    samples[i] = static_cast<qint16>(value);
-  }
-
-  QByteArray wav;
-  wav.reserve(44 + pcm.size());
-  wav.append("RIFF", 4);
-  append_u32(wav, static_cast<unsigned>(36 + pcm.size()));
-  wav.append("WAVEfmt ", 8);
-  append_u32(wav, 16U);
-  append_u16(wav, 1U);
-  append_u16(wav, 1U);
-  append_u32(wav, static_cast<unsigned>(kRate));
-  append_u32(wav, static_cast<unsigned>(kRate * 2));
-  append_u16(wav, 2U);
-  append_u16(wav, 16U);
-  wav.append("data", 4);
-  append_u32(wav, static_cast<unsigned>(pcm.size()));
-  wav.append(pcm);
-  return wav;
-}
-
-} // namespace
-
-void MainWindow::play_alarm(bool repeating) {
-  if (!play_sounds_) {
-    return;
-  }
-  if (alarm_process_ == nullptr) {
-    alarm_process_ = new QProcess(this);
-    connect(alarm_process_, &QProcess::finished, this, [this] {
-      if (!alarm_latched_ || alarm_beeps_left_ <= 0 || !timer_.is_finished()) {
-        return;
-      }
-      --alarm_beeps_left_;
-      QTimer::singleShot(400, this, [this] {
-        if (alarm_latched_ && timer_.is_finished()) {
-          play_alarm(true);
-        }
-      });
-    });
-    connect(alarm_process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-      if (error == QProcess::FailedToStart) {
-        alarm_beeps_left_ = 0;
-      }
-    });
-  }
-  if (alarm_process_->state() != QProcess::NotRunning) {
-    return;
-  }
-
-  const QString alarm_file =
-    QStringLiteral("/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga");
-  const QString bell_file = QStringLiteral("/usr/share/sounds/freedesktop/stereo/complete.oga");
-  const QString path = repeating && QFile::exists(alarm_file) ? alarm_file : bell_file;
-  QString program;
-  if (QFile::exists(QStringLiteral("/usr/bin/paplay"))) {
-    program = QStringLiteral("paplay");
-  } else if (QFile::exists(QStringLiteral("/usr/bin/pw-play"))) {
-    program = QStringLiteral("pw-play");
-  }
-  if (!program.isEmpty() && QFile::exists(path)) {
-    alarm_process_->start(program, {path});
-    return;
-  }
-
-  auto *tone = new QTemporaryFile(this);
-  tone->setAutoRemove(true);
-  if (!tone->open()) {
-    return;
-  }
-  tone->write(make_alarm_wav());
-  tone->flush();
-  alarm_process_->start(QStringLiteral("aplay"), {QStringLiteral("-q"), tone->fileName()});
-}
-
-void MainWindow::silence_alarm() {
-  const bool repeating = alarm_latched_;
-  alarm_latched_ = false;
-  alarm_beeps_left_ = 0;
-  if (repeating && alarm_process_ != nullptr && alarm_process_->state() != QProcess::NotRunning) {
-    alarm_process_->kill();
-  }
-}
-
-QString MainWindow::overlap_problem() const {
-  const auto box_of = [this](const QWidget *widget) {
-    return QRect(widget->mapTo(this, QPoint(0, 0)), widget->size()).adjusted(1, 1, -1, -1);
-  };
-  const auto clashes = [&](const QWidget *left, const QWidget *right) {
-    if (left == nullptr || right == nullptr || !left->isVisible() || !right->isVisible()) {
-      return false;
-    }
-    if (left->width() < 8 || left->height() < 8 || right->width() < 8 || right->height() < 8) {
-      return false;
-    }
-    return box_of(left).intersects(box_of(right));
-  };
-
-  const QList<QWidget *> buttons = {run_button_,    reset_button_, lap_button_,
-                                    repeat_button_, plus_button_,  minus_button_};
-  for (const QWidget *button : buttons) {
-    if (clashes(button, board_)) {
-      return QStringLiteral("кнопки наїжджають на табло");
-    }
-    if (clashes(button, pages_)) {
-      return QStringLiteral("кнопки наїжджають на панель під табло");
-    }
-    if (clashes(button, status_label_)) {
-      return QStringLiteral("кнопки наїжджають на рядок стану");
-    }
-  }
-  for (int i = 0; i < buttons.size(); ++i) {
-    for (int j = i + 1; j < buttons.size(); ++j) {
-      if (clashes(buttons.at(i), buttons.at(j))) {
-        return QStringLiteral("кнопки керування наїжджають одна на одну");
-      }
-    }
-  }
-  if (clashes(stopwatch_mode_button_, timer_mode_button_) &&
-      stopwatch_mode_button_->geometry().right() > timer_mode_button_->geometry().left() + 2) {
-    return QStringLiteral("перемикач режимів наїжджає сам на себе");
-  }
-  if (clashes(timer_mode_button_, theme_combo_) || clashes(theme_combo_, font_combo_)) {
-    return QStringLiteral("перемикачі зверху наїжджають один на одного");
-  }
-  return {};
-}
-
-bool MainWindow::self_check(QString *error) {
-  const auto fail = [error](const QString &message) {
-    if (error != nullptr) {
-      *error = message;
-    }
-    return false;
-  };
-
-  if (!board_->has_electro_font()) {
-    return fail(QStringLiteral("не вдалося завантажити шрифт ElectroBoard 7"));
-  }
-
-  play_sounds_ = false;
-  show();
-  QApplication::processEvents();
-  resize(std::max(width(), 1000), minimumHeight());
-  QApplication::processEvents();
-  if (board_->height() < 40 || run_button_->height() < 20) {
-    return fail(QStringLiteral("вікно не розклалося"));
-  }
-  if (const QString problem = overlap_problem(); !problem.isEmpty()) {
-    return fail(problem);
-  }
-  mode_ = Mode::Timer;
-  sync_mode();
-  QApplication::processEvents();
-  if (const QString problem = overlap_problem(); !problem.isEmpty()) {
-    return fail(problem);
-  }
-  mode_ = Mode::Stopwatch;
-  sync_mode();
-  QApplication::processEvents();
-
-  board_->setFixedSize(960, 280);
-  const auto bright_pixels = [this](sw::gui::BoardTheme theme, sw::gui::BoardFontStyle style) {
-    board_->set_theme(theme);
-    board_->set_font_style(style);
-    board_->set_mode_title(QStringLiteral("СЕКУНДОМІР"));
-    board_->set_status_text(QStringLiteral("АКТИВНИЙ"), true, false);
-    board_->set_main_time(QStringLiteral("12:34:56"), QStringLiteral(".789"), {});
-    board_->set_sub_left(QStringLiteral("ПОТОЧНЕ КОЛО   00:01:02.003"));
-    board_->set_sub_right(QStringLiteral("КІЛ 4"));
-    board_->set_progress(0.45, true);
-    if (board_->size() != QSize(960, 280)) {
-      return -1;
-    }
-    QImage image(board_->size(), QImage::Format_ARGB32_Premultiplied);
-    image.fill(Qt::black);
-    QPainter painter(&image);
-    board_->render(&painter);
-    painter.end();
-    const QRect area = image.rect().adjusted(image.width() / 8, image.height() / 5,
-                                             -image.width() / 8, -image.height() / 5);
-    int hits = 0;
-    for (int y = area.top(); y < area.bottom(); y += 2) {
-      for (int x = area.left(); x < area.right(); x += 2) {
-        const QColor color = image.pixelColor(x, y);
-        const int peak = std::max(color.red(), std::max(color.green(), color.blue()));
-        if (peak > 170) {
-          ++hits;
-        }
-      }
-    }
-    return hits;
-  };
-
-  if (bright_pixels(sw::gui::BoardTheme::Emerald, sw::gui::BoardFontStyle::Vector7Segment) < 40) {
-    return fail(QStringLiteral("векторне табло не малює цифри"));
-  }
-  if (bright_pixels(sw::gui::BoardTheme::Amber, sw::gui::BoardFontStyle::Vector7Segment) < 40) {
-    return fail(QStringLiteral("бурштинова тема не малює цифри"));
-  }
-  if (bright_pixels(sw::gui::BoardTheme::Cyan, sw::gui::BoardFontStyle::ElectroFontTTF) < 20) {
-    return fail(QStringLiteral("шрифт ElectroBoard 7 не малює цифри"));
-  }
-  if (bright_pixels(sw::gui::BoardTheme::Crimson, sw::gui::BoardFontStyle::MonospaceTabular) < 20) {
-    return fail(QStringLiteral("моноширинне табло не малює цифри"));
-  }
-  board_->setMinimumSize(640, 260);
-  board_->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
-  board_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-
-  theme_combo_->setCurrentIndex(0);
-  font_combo_->setCurrentIndex(0);
-  if (!stopwatch_.is_running()) {
-    toggle_run();
-  }
-  if (!stopwatch_.is_running()) {
-    return fail(QStringLiteral("секундомір не стартує"));
-  }
-  lap_or_repeat();
-  if (stopwatch_.laps().size() != 1U || laps_table_->rowCount() != 1) {
-    return fail(QStringLiteral("коло не потрапляє в таблицю"));
-  }
-
-  duration_edit_->setText(QStringLiteral("90s"));
-  apply_duration();
-  if (timer_.target() != std::chrono::seconds{90} || mode_ != Mode::Timer) {
-    return fail(QStringLiteral("не застосовується тривалість 90s"));
-  }
-  duration_edit_->setText(QStringLiteral("немає"));
-  apply_duration();
-  if (timer_.target() != std::chrono::seconds{90}) {
-    return fail(QStringLiteral("хибний час змінив таймер"));
-  }
-
-  select_preset(3);
-  if (timer_.target() != std::chrono::minutes{3}) {
-    return fail(QStringLiteral("пресет не встановлює 3 хвилини"));
-  }
-  toggle_run();
-  if (!timer_.is_running()) {
-    return fail(QStringLiteral("таймер не стартує"));
-  }
-
-  timer_.set_target(std::chrono::milliseconds{1});
-  timer_.set_auto_repeat(false);
-  timer_.start(sw::core::CountdownTimer::Clock::now() - std::chrono::milliseconds{40});
+void MainWindow::on_timer_toggle() {
+  timer_.toggle();
   on_tick();
-  if (!timer_.is_finished() || !alarm_latched_) {
-    return fail(QStringLiteral("таймер не сигналізує про завершення"));
-  }
-  return true;
 }
+
+void MainWindow::on_timer_reset() {
+  timer_.reset();
+  on_tick();
+}
+
+void MainWindow::on_timer_restart() {
+  timer_.restart();
+  on_tick();
+}
+
+void MainWindow::apply_spinbox_duration() {
+  const auto dur = sw::core::compose(tm_hours_spin_->value(), tm_minutes_spin_->value(),
+                                     tm_seconds_spin_->value(), 0);
+  timer_.set_target(dur);
+  on_tick();
+  statusBar()->showMessage(QStringLiteral("Встановлено час таймера: ") +
+                             QString::fromStdString(sw::core::format_digital(dur, true, false)),
+                           3000);
+}
+
+void MainWindow::apply_quick_text_duration() {
+  const QString txt = tm_quick_edit_->text().trimmed();
+  if (txt.isEmpty()) {
+    return;
+  }
+  if (const auto parsed = sw::core::parse_duration(txt.toStdString()); parsed.has_value()) {
+    timer_.set_target(*parsed);
+    sync_spinboxes_from_target(*parsed);
+    tm_quick_edit_->clear();
+    on_tick();
+    statusBar()->showMessage(
+      QStringLiteral("Встановлено час таймера: ") +
+        QString::fromStdString(sw::core::format_digital(*parsed, true, false)),
+      3000);
+  } else {
+    statusBar()->showMessage(
+      QStringLiteral("Не вдалося розпізнати формат часу. Приклад: 5m 30s, 00:10:00, 90s"), 4000);
+  }
+}
+
+void MainWindow::sync_spinboxes_from_target(std::chrono::milliseconds duration) {
+  const auto parts = sw::core::decompose(duration);
+  tm_hours_spin_->setValue(static_cast<int>(std::min<std::int64_t>(99, parts.hours)));
+  tm_minutes_spin_->setValue(parts.minutes);
+  tm_seconds_spin_->setValue(parts.seconds);
+}
+
+void MainWindow::apply_stylesheet() {
+  setStyleSheet(QStringLiteral(R"(
+    QMainWindow, QWidget {
+      background-color: #0D1117;
+      color: #E6EDF3;
+      font-family: "Ubuntu Sans", "Fira Code", sans-serif;
+      font-size: 13px;
+    }
+    QGroupBox {
+      border: 1px solid #21262D;
+      border-radius: 8px;
+      margin-top: 8px;
+      padding-top: 10px;
+      font-weight: bold;
+      color: #8B949E;
+    }
+    QGroupBox::title {
+      subcontrol-origin: margin;
+      left: 12px;
+      padding: 0 6px;
+    }
+    QFrame#StatsCardFrame {
+      background-color: #161B22;
+      border: 1px solid #21262D;
+      border-radius: 8px;
+      font-family: "Fira Code", monospace;
+      font-weight: bold;
+    }
+    QPushButton {
+      background-color: #161B22;
+      color: #C9D1D9;
+      border: 1px solid #30363D;
+      border-radius: 6px;
+      padding: 6px 14px;
+      font-weight: 600;
+    }
+    QPushButton:hover {
+      background-color: #21262D;
+      border-color: #58A6FF;
+    }
+    QPushButton:checked {
+      background-color: #1F6FEB;
+      color: #FFFFFF;
+      border-color: #388BFD;
+    }
+    QPushButton#PrimaryActionBtn {
+      background-color: #238636;
+      color: #FFFFFF;
+      border-color: #2EA043;
+      font-size: 14px;
+      font-weight: bold;
+    }
+    QPushButton#PrimaryActionBtn:hover {
+      background-color: #2EA043;
+    }
+    QLineEdit, QSpinBox, QComboBox {
+      background-color: #161B22;
+      color: #E6EDF3;
+      border: 1px solid #30363D;
+      border-radius: 6px;
+      padding: 4px 10px;
+    }
+    QTableWidget {
+      background-color: #0D1117;
+      alternate-background-color: #161B22;
+      gridline-color: #21262D;
+      border: 1px solid #21262D;
+      border-radius: 8px;
+      font-family: "Fira Code", monospace;
+    }
+    QHeaderView::section {
+      background-color: #161B22;
+      color: #8B949E;
+      border: none;
+      border-bottom: 1px solid #30363D;
+      padding: 6px;
+      font-weight: bold;
+    }
+    QStatusBar {
+      background-color: #090D12;
+      color: #8B949E;
+    }
+  )"));
+}
+
+} // namespace sw::gui

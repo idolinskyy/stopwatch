@@ -1,399 +1,315 @@
-// Copyright (C) 2026 Ihor Dolinskyi
-// SPDX-License-Identifier: GPL-3.0-or-later
-
 #include "digital_board_widget.hpp"
 
-#include "electro_font_data.hpp"
-
-#include <QDateTime>
 #include <QFont>
-#include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QLinearGradient>
-#include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
-
+#include <QPolygonF>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 
 namespace sw::gui {
 
 namespace {
 
-constexpr int kSegA = 1 << 0;
-constexpr int kSegB = 1 << 1;
-constexpr int kSegC = 1 << 2;
-constexpr int kSegD = 1 << 3;
-constexpr int kSegE = 1 << 4;
-constexpr int kSegF = 1 << 5;
-constexpr int kSegG = 1 << 6;
-
-[[nodiscard]] int segment_mask(char ch) noexcept {
+// Bitmask for 7 segments: A=1<<0, B=1<<1, C=1<<2, D=1<<3, E=1<<4, F=1<<5, G=1<<6
+[[nodiscard]] std::uint8_t segment_mask_for(char ch) noexcept {
   switch (ch) {
   case '0':
-    return kSegA | kSegB | kSegC | kSegD | kSegE | kSegF;
+    return 0b0111111;
   case '1':
-    return kSegB | kSegC;
+    return 0b0000110;
   case '2':
-    return kSegA | kSegB | kSegD | kSegE | kSegG;
+    return 0b1011011;
   case '3':
-    return kSegA | kSegB | kSegC | kSegD | kSegG;
+    return 0b1001111;
   case '4':
-    return kSegB | kSegC | kSegF | kSegG;
+    return 0b1100110;
   case '5':
-    return kSegA | kSegC | kSegD | kSegF | kSegG;
+    return 0b1101101;
   case '6':
-    return kSegA | kSegC | kSegD | kSegE | kSegF | kSegG;
+    return 0b1111101;
   case '7':
-    return kSegA | kSegB | kSegC;
+    return 0b0000111;
   case '8':
-    return kSegA | kSegB | kSegC | kSegD | kSegE | kSegF | kSegG;
+    return 0b1111111;
   case '9':
-    return kSegA | kSegB | kSegC | kSegD | kSegF | kSegG;
+    return 0b1101111;
+  case '-':
+    return 0b1000000;
   default:
     return 0;
   }
 }
 
-[[nodiscard]] qreal glyph_units(char ch) noexcept {
-  switch (ch) {
-  case ':':
-    return 0.36;
-  case '.':
-    return 0.32;
-  case '+':
-  case '-':
-    return 0.62;
-  case ' ':
-    return 0.34;
-  default:
-    return 1.0;
-  }
-}
-
-[[nodiscard]] QPolygonF horizontal_segment(qreal x0, qreal x1, qreal cy, qreal thickness) {
-  const qreal slant = thickness * 0.55;
-  const qreal half = thickness * 0.5;
-  QPolygonF poly;
-  poly << QPointF(x0, cy) << QPointF(x0 + slant, cy - half) << QPointF(x1 - slant, cy - half)
-       << QPointF(x1, cy) << QPointF(x1 - slant, cy + half) << QPointF(x0 + slant, cy + half);
-  return poly;
-}
-
-[[nodiscard]] QPolygonF vertical_segment(qreal cx, qreal y0, qreal y1, qreal thickness) {
-  const qreal slant = thickness * 0.55;
-  const qreal half = thickness * 0.5;
-  QPolygonF poly;
-  poly << QPointF(cx, y0) << QPointF(cx + half, y0 + slant) << QPointF(cx + half, y1 - slant)
-       << QPointF(cx, y1) << QPointF(cx - half, y1 - slant) << QPointF(cx - half, y0 + slant);
-  return poly;
-}
-
-[[nodiscard]] QPolygonF shrink_toward_center(const QPolygonF &poly, qreal factor) {
-  if (poly.isEmpty()) {
-    return {};
-  }
-  QPointF center;
-  for (const QPointF &point : poly) {
-    center += point;
-  }
-  center /= static_cast<qreal>(poly.size());
-  QPolygonF inner;
-  inner.reserve(poly.size());
-  for (const QPointF &point : poly) {
-    inner << (center + (point - center) * factor);
-  }
-  return inner;
-}
-
-void paint_segment(QPainter &painter, const QPolygonF &poly, bool lit, const QColor &lit_color,
-                   const QColor &ghost_color, const QColor &glow_color, qreal thickness) {
-  painter.setPen(Qt::NoPen);
-  if (!lit) {
-    QColor ghost = ghost_color;
-    ghost.setAlpha(78);
-    painter.setBrush(ghost);
-    painter.drawPolygon(poly);
-    return;
-  }
-
-  QColor glow = glow_color;
-  glow.setAlpha(110);
-  painter.setPen(QPen(glow, thickness * 0.95, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-  painter.setBrush(Qt::NoBrush);
-  painter.drawPolygon(poly);
-
-  painter.setPen(Qt::NoPen);
-  painter.setBrush(lit_color);
-  painter.drawPolygon(poly);
-
-  QColor hot = lit_color.lighter(165);
-  hot.setAlpha(210);
-  painter.setBrush(hot);
-  painter.drawPolygon(shrink_toward_center(poly, 0.42));
-}
-
-void paint_vector_glyph(QPainter &painter, const QRectF &rect, char ch, const QColor &lit_color,
-                        const QColor &ghost_color, const QColor &glow_color, bool colon_lit) {
-  const qreal thickness = std::clamp(rect.height() * 0.105, 2.0, 28.0);
-  const qreal margin = thickness * 0.18;
-  const qreal left = rect.left();
-  const qreal right = rect.right();
-  const qreal top = rect.top();
-  const qreal bottom = rect.bottom();
-  const qreal mid_y = rect.center().y();
-  const qreal mid_x = rect.center().x();
-
-  if (ch == ':') {
-    const qreal radius = thickness * 0.62;
-    painter.setPen(Qt::NoPen);
-    const QColor color = colon_lit ? lit_color : ghost_color;
-    painter.setBrush(color);
-    painter.drawEllipse(QPointF(mid_x, top + rect.height() * 0.32), radius, radius);
-    painter.drawEllipse(QPointF(mid_x, top + rect.height() * 0.72), radius, radius);
-    if (colon_lit) {
-      QColor hot = lit_color.lighter(160);
-      painter.setBrush(hot);
-      painter.drawEllipse(QPointF(mid_x, top + rect.height() * 0.32), radius * 0.45, radius * 0.45);
-      painter.drawEllipse(QPointF(mid_x, top + rect.height() * 0.72), radius * 0.45, radius * 0.45);
-    }
-    return;
-  }
-
-  if (ch == '.') {
-    const qreal radius = thickness * 0.7;
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(lit_color);
-    painter.drawEllipse(QPointF(mid_x, bottom - radius * 1.15), radius, radius);
-    painter.setBrush(lit_color.lighter(160));
-    painter.drawEllipse(QPointF(mid_x, bottom - radius * 1.15), radius * 0.45, radius * 0.45);
-    return;
-  }
-
-  if (ch == ' ') {
-    return;
-  }
-
-  const auto draw_horiz = [&](qreal cy, bool on) {
-    const QPolygonF poly =
-      horizontal_segment(left + thickness * 0.72, right - thickness * 0.72, cy, thickness);
-    paint_segment(painter, poly, on, lit_color, ghost_color, glow_color, thickness);
-  };
-  const auto draw_vert = [&](qreal cx, qreal y0, qreal y1, bool on) {
-    const QPolygonF poly = vertical_segment(cx, y0, y1, thickness);
-    paint_segment(painter, poly, on, lit_color, ghost_color, glow_color, thickness);
-  };
-
-  if (ch == '-' || ch == '+') {
-    draw_horiz(mid_y, true);
-    if (ch == '+') {
-      draw_vert(mid_x, top + rect.height() * 0.28, bottom - rect.height() * 0.28, true);
-    }
-    return;
-  }
-
-  const int mask = segment_mask(ch);
-  const bool known = mask != 0 || (ch >= '0' && ch <= '9');
-  if (!known) {
-    return;
-  }
-
-  const qreal x_left = left + thickness * 0.5 + margin;
-  const qreal x_right = right - thickness * 0.5 - margin;
-  const qreal y_top = top + thickness * 0.5 + margin;
-  const qreal y_bot = bottom - thickness * 0.5 - margin;
-  const qreal gap = thickness * 0.42;
-
-  draw_horiz(y_top, (mask & kSegA) != 0);
-  draw_horiz(mid_y, (mask & kSegG) != 0);
-  draw_horiz(y_bot, (mask & kSegD) != 0);
-  draw_vert(x_right, y_top + gap, mid_y - gap, (mask & kSegB) != 0);
-  draw_vert(x_right, mid_y + gap, y_bot - gap, (mask & kSegC) != 0);
-  draw_vert(x_left, mid_y + gap, y_bot - gap, (mask & kSegE) != 0);
-  draw_vert(x_left, y_top + gap, mid_y - gap, (mask & kSegF) != 0);
-}
-
-[[nodiscard]] QString ghost_digits(const QString &text) {
-  QString ghost;
-  ghost.reserve(text.size());
-  for (const QChar ch : text) {
-    ghost.append(ch.isDigit() ? QChar('8') : ch);
-  }
-  return ghost;
-}
-
-void paint_text_glow(QPainter &painter, const QRectF &rect, const QString &text, const QFont &font,
-                     const QColor &color, const QColor &glow, const QColor &ghost, int flags,
-                     bool draw_ghost) {
-  painter.setFont(font);
-  if (draw_ghost) {
-    painter.setPen(ghost);
-    painter.drawText(rect, flags, ghost_digits(text));
-  }
-
-  QColor halo = glow;
-  halo.setAlpha(90);
-  painter.setPen(halo);
-  const qreal spread = std::max<qreal>(1.0, font.pixelSize() * 0.035);
-  painter.drawText(rect.translated(-spread, 0), flags, text);
-  painter.drawText(rect.translated(spread, 0), flags, text);
-  painter.drawText(rect.translated(0, -spread), flags, text);
-  painter.drawText(rect.translated(0, spread), flags, text);
-  painter.setPen(color);
-  painter.drawText(rect, flags, text);
-}
-
-[[nodiscard]] QFont pick_mono_font(int pixel_size) {
-  const QStringList families = {
-    QStringLiteral("CaskaydiaCove Nerd Font Mono"), QStringLiteral("DejaVu Sans Mono"),
-    QStringLiteral("Liberation Mono"), QStringLiteral("Noto Sans Mono")};
-  const QStringList available = QFontDatabase::families();
-  QFont font;
-  font.setStyleHint(QFont::TypeWriter);
-  font.setFixedPitch(true);
-  for (const QString &family : families) {
-    if (available.contains(family)) {
-      font.setFamily(family);
-      break;
-    }
-  }
-  font.setPixelSize(pixel_size);
-  font.setWeight(QFont::DemiBold);
-  font.setLetterSpacing(QFont::AbsoluteSpacing, pixel_size * 0.04);
-  return font;
-}
-
-[[nodiscard]] QString load_electro_family() {
-  const QByteArray bytes(reinterpret_cast<const char *>(kElectroBoard7FontData.data()),
-                         static_cast<qsizetype>(kElectroBoard7FontData.size()));
-  const int id = QFontDatabase::addApplicationFontFromData(bytes);
-  if (id < 0) {
-    return {};
-  }
-  const QStringList families = QFontDatabase::applicationFontFamilies(id);
-  return families.isEmpty() ? QString() : families.front();
-}
-
-[[nodiscard]] char ascii_of(QChar ch) noexcept {
-  const char16_t code = ch.unicode();
-  return code < 128 ? static_cast<char>(code) : ' ';
+[[nodiscard]] QPointF slant_pt(double x, double y, double cx, double cy) noexcept {
+  constexpr double kSlant = -0.095; // ~5.5 deg italic slant
+  return QPointF(x + (y - cy) * kSlant, y + (cx * 0.0));
 }
 
 } // namespace
 
 DigitalBoardWidget::DigitalBoardWidget(QWidget *parent) : QWidget(parent) {
-  setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-  setMinimumHeight(180);
-  setAttribute(Qt::WA_OpaquePaintEvent, true);
-  electro_family_ = load_electro_family();
+  setMinimumSize(minimumSizeHint());
+  setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+}
+
+void DigitalBoardWidget::set_compact_mode(bool compact) {
+  if (compact_mode_ != compact) {
+    compact_mode_ = compact;
+    setMinimumSize(minimumSizeHint());
+    updateGeometry();
+    update();
+  }
 }
 
 void DigitalBoardWidget::set_mode_title(const QString &title) {
-  if (mode_title_ == title) {
-    return;
+  if (mode_title_ != title) {
+    mode_title_ = title;
+    update();
   }
-  mode_title_ = title;
-  update();
 }
 
 void DigitalBoardWidget::set_status_text(const QString &status, bool active, bool alert) {
-  if (status_text_ == status && is_active_ == active && is_alert_ == alert) {
-    return;
+  if (status_text_ != status || is_active_ != active || is_alert_ != alert) {
+    status_text_ = status;
+    is_active_ = active;
+    is_alert_ = alert;
+    update();
   }
-  status_text_ = status;
-  is_active_ = active;
-  is_alert_ = alert;
-  update();
 }
 
 void DigitalBoardWidget::set_main_time(const QString &hh_mm_ss, const QString &millis_part,
                                        const QString &prefix_sign) {
-  main_text_ = hh_mm_ss;
-  millis_text_ = millis_part;
-  prefix_sign_ = prefix_sign;
-  update();
+  if (main_text_ != hh_mm_ss || millis_text_ != millis_part || prefix_sign_ != prefix_sign) {
+    main_text_ = hh_mm_ss;
+    millis_text_ = millis_part;
+    prefix_sign_ = prefix_sign;
+    update();
+  }
 }
 
 void DigitalBoardWidget::set_sub_left(const QString &text) {
-  if (sub_left_ == text) {
-    return;
+  if (sub_left_ != text) {
+    sub_left_ = text;
+    update();
   }
-  sub_left_ = text;
-  update();
 }
 
 void DigitalBoardWidget::set_sub_right(const QString &text) {
-  if (sub_right_ == text) {
-    return;
+  if (sub_right_ != text) {
+    sub_right_ = text;
+    update();
   }
-  sub_right_ = text;
-  update();
 }
 
 void DigitalBoardWidget::set_progress(double ratio, bool show_bar) {
-  progress_ = std::clamp(ratio, 0.0, 1.0);
-  show_progress_ = show_bar;
-  update();
+  const double clamped = std::clamp(ratio, 0.0, 1.0);
+  if (std::abs(progress_ - clamped) > 0.0005 || show_progress_ != show_bar) {
+    progress_ = clamped;
+    show_progress_ = show_bar;
+    update();
+  }
 }
 
 void DigitalBoardWidget::set_theme(BoardTheme theme) {
-  theme_ = theme;
-  update();
+  if (theme_ != theme) {
+    theme_ = theme;
+    update();
+  }
 }
 
 void DigitalBoardWidget::set_font_style(BoardFontStyle style) {
-  if (style == BoardFontStyle::ElectroFontTTF && electro_family_.isEmpty()) {
-    style = BoardFontStyle::Vector7Segment;
+  if (font_style_ != style) {
+    font_style_ = style;
+    update();
   }
-  font_style_ = style;
-  update();
 }
 
 void DigitalBoardWidget::set_electro_font_family(const QString &family) {
-  electro_family_ = family;
-  update();
+  if (!family.isEmpty() && electro_family_ != family) {
+    electro_family_ = family;
+    update();
+  }
 }
 
-QSize DigitalBoardWidget::minimumSizeHint() const { return {640, 180}; }
+QSize DigitalBoardWidget::minimumSizeHint() const {
+  if (compact_mode_) {
+    return QSize(280, 88);
+  }
+  return QSize(540, 195);
+}
 
-QSize DigitalBoardWidget::sizeHint() const { return {880, 280}; }
+QSize DigitalBoardWidget::sizeHint() const {
+  if (compact_mode_) {
+    return QSize(340, 102);
+  }
+  return QSize(680, 215);
+}
 
 DigitalBoardWidget::PaletteColors DigitalBoardWidget::current_palette() const noexcept {
+  if (is_alert_) {
+    return PaletteColors{
+      .bg_top = QColor(28, 7, 11),
+      .bg_bottom = QColor(16, 4, 7),
+      .bezel_border = QColor(255, 60, 90, 210),
+      .primary = QColor(255, 65, 95),
+      .glow = QColor(255, 35, 75, 95),
+      .ghost = QColor(255, 65, 95, 22),
+      .sub_text = QColor(255, 165, 180),
+    };
+  }
+
   switch (theme_) {
   case BoardTheme::Amber:
-    return {.bg_top = QColor(QStringLiteral("#2a1c0c")),
-            .bg_bottom = QColor(QStringLiteral("#120c06")),
-            .bezel_border = QColor(QStringLiteral("#6a4a1e")),
-            .primary = QColor(QStringLiteral("#ffbf3c")),
-            .glow = QColor(QStringLiteral("#ff8a00")),
-            .ghost = QColor(QStringLiteral("#3a2a14")),
-            .sub_text = QColor(QStringLiteral("#e7c48a"))};
+    return PaletteColors{
+      .bg_top = QColor(20, 15, 7),
+      .bg_bottom = QColor(11, 8, 4),
+      .bezel_border = QColor(245, 166, 35, 120),
+      .primary = QColor(255, 180, 0),
+      .glow = QColor(255, 165, 0, 80),
+      .ghost = QColor(255, 180, 0, 20),
+      .sub_text = QColor(235, 195, 120),
+    };
   case BoardTheme::Cyan:
-    return {.bg_top = QColor(QStringLiteral("#0c2430")),
-            .bg_bottom = QColor(QStringLiteral("#06141c")),
-            .bezel_border = QColor(QStringLiteral("#1d6278")),
-            .primary = QColor(QStringLiteral("#5dffff")),
-            .glow = QColor(QStringLiteral("#00c8ff")),
-            .ghost = QColor(QStringLiteral("#12303c")),
-            .sub_text = QColor(QStringLiteral("#b7f6ff"))};
+    return PaletteColors{
+      .bg_top = QColor(7, 17, 24),
+      .bg_bottom = QColor(4, 10, 15),
+      .bezel_border = QColor(0, 225, 255, 120),
+      .primary = QColor(0, 232, 255),
+      .glow = QColor(0, 210, 255, 80),
+      .ghost = QColor(0, 232, 255, 20),
+      .sub_text = QColor(145, 225, 245),
+    };
   case BoardTheme::Crimson:
-    return {.bg_top = QColor(QStringLiteral("#320812")),
-            .bg_bottom = QColor(QStringLiteral("#14060a")),
-            .bezel_border = QColor(QStringLiteral("#7a2436")),
-            .primary = QColor(QStringLiteral("#ff4d6a")),
-            .glow = QColor(QStringLiteral("#ff1744")),
-            .ghost = QColor(QStringLiteral("#3c121c")),
-            .sub_text = QColor(QStringLiteral("#ffc1cb"))};
+    return PaletteColors{
+      .bg_top = QColor(22, 8, 12),
+      .bg_bottom = QColor(12, 4, 7),
+      .bezel_border = QColor(255, 55, 95, 130),
+      .primary = QColor(255, 60, 100),
+      .glow = QColor(255, 45, 85, 85),
+      .ghost = QColor(255, 60, 100, 22),
+      .sub_text = QColor(245, 155, 175),
+    };
   case BoardTheme::Emerald:
   default:
-    return {.bg_top = QColor(QStringLiteral("#0d2b22")),
-            .bg_bottom = QColor(QStringLiteral("#06140f")),
-            .bezel_border = QColor(QStringLiteral("#1e6b4a")),
-            .primary = QColor(QStringLiteral("#3dff9a")),
-            .glow = QColor(QStringLiteral("#14f08a")),
-            .ghost = QColor(QStringLiteral("#14382c")),
-            .sub_text = QColor(QStringLiteral("#b7ffd8"))};
+    return PaletteColors{
+      .bg_top = QColor(7, 19, 14),
+      .bg_bottom = QColor(4, 11, 8),
+      .bezel_border = QColor(0, 255, 136, 120),
+      .primary = QColor(0, 255, 136),
+      .glow = QColor(0, 255, 136, 80),
+      .ghost = QColor(0, 255, 136, 20),
+      .sub_text = QColor(140, 235, 185),
+    };
+  }
+}
+
+void DigitalBoardWidget::draw_seven_segment_char(QPainter &painter, QRectF rect, char ch,
+                                                 const QColor &lit_color, const QColor &ghost_color,
+                                                 const QColor &glow_color) {
+  const double w = rect.width();
+  const double h = rect.height();
+  const double cx = rect.center().x();
+  const double cy = rect.center().y();
+
+  if (ch == ':') {
+    const double dot_r = std::max(2.2, w * 0.22);
+    const QPointF p1 = slant_pt(cx, rect.top() + h * 0.33, cx, cy);
+    const QPointF p2 = slant_pt(cx, rect.top() + h * 0.67, cx, cy);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(glow_color);
+    painter.drawEllipse(p1, dot_r * 1.6, dot_r * 1.6);
+    painter.drawEllipse(p2, dot_r * 1.6, dot_r * 1.6);
+    painter.setBrush(lit_color);
+    painter.drawEllipse(p1, dot_r, dot_r);
+    painter.drawEllipse(p2, dot_r, dot_r);
+    return;
+  }
+
+  if (ch == '.') {
+    const double dot_r = std::max(2.2, w * 0.24);
+    const QPointF p = slant_pt(cx, rect.bottom() - dot_r * 1.3, cx, cy);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(glow_color);
+    painter.drawEllipse(p, dot_r * 1.6, dot_r * 1.6);
+    painter.setBrush(lit_color);
+    painter.drawEllipse(p, dot_r, dot_r);
+    return;
+  }
+
+  if (ch == '+') {
+    const double bar_t = std::max(2.4, w * 0.16);
+    const double arm = std::min(w, h) * 0.32;
+    painter.setPen(QPen(lit_color, bar_t, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(QPointF(cx - arm, cy), QPointF(cx + arm, cy));
+    painter.drawLine(QPointF(cx, cy - arm), QPointF(cx, cy + arm));
+    return;
+  }
+
+  const double t = std::clamp(w * 0.165, 2.5, 13.0);
+  const double ht = t * 0.5;
+  const double gap = std::max(1.2, t * 0.16);
+
+  const double left = rect.left() + t * 0.35;
+  const double right = rect.right() - t * 0.35;
+  const double top = rect.top() + ht;
+  const double mid = rect.center().y();
+  const double bot = rect.bottom() - ht;
+
+  auto make_h_seg = [&](double y) {
+    const double l = left + ht + gap;
+    const double r = right - ht - gap;
+    QPolygonF poly;
+    poly << slant_pt(l, y, cx, cy) << slant_pt(l + ht, y - ht, cx, cy)
+         << slant_pt(r - ht, y - ht, cx, cy) << slant_pt(r, y, cx, cy)
+         << slant_pt(r - ht, y + ht, cx, cy) << slant_pt(l + ht, y + ht, cx, cy);
+    return poly;
+  };
+
+  auto make_v_seg = [&](double x, double y1, double y2) {
+    const double t_y = y1 + ht + gap;
+    const double b_y = y2 - ht - gap;
+    QPolygonF poly;
+    poly << slant_pt(x, t_y, cx, cy) << slant_pt(x + ht, t_y + ht, cx, cy)
+         << slant_pt(x + ht, b_y - ht, cx, cy) << slant_pt(x, b_y, cx, cy)
+         << slant_pt(x - ht, b_y - ht, cx, cy) << slant_pt(x - ht, t_y + ht, cx, cy);
+    return poly;
+  };
+
+  const std::array<QPolygonF, 7> polys = {
+    make_h_seg(top),             // A
+    make_v_seg(right, top, mid), // B
+    make_v_seg(right, mid, bot), // C
+    make_h_seg(bot),             // D
+    make_v_seg(left, mid, bot),  // E
+    make_v_seg(left, top, mid),  // F
+    make_h_seg(mid),             // G
+  };
+
+  const std::uint8_t mask = segment_mask_for(ch);
+
+  painter.setPen(Qt::NoPen);
+  for (std::size_t i = 0; i < 7U; ++i) {
+    const bool lit = ((mask >> i) & 1U) != 0U;
+    if (!lit) {
+      painter.setBrush(ghost_color);
+      painter.drawPolygon(polys[i]);
+    }
+  }
+
+  for (std::size_t i = 0; i < 7U; ++i) {
+    const bool lit = ((mask >> i) & 1U) != 0U;
+    if (lit) {
+      painter.setPen(
+        QPen(glow_color, std::max(2.0, t * 0.45), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      painter.setBrush(lit_color);
+      painter.drawPolygon(polys[i]);
+    }
   }
 }
 
@@ -402,159 +318,175 @@ void DigitalBoardWidget::paintEvent(QPaintEvent * /*event*/) {
   painter.setRenderHint(QPainter::Antialiasing, true);
   painter.setRenderHint(QPainter::TextAntialiasing, true);
 
-  const PaletteColors palette = current_palette();
-  const bool flash_dim = is_alert_ && ((QDateTime::currentMSecsSinceEpoch() / 260) % 2) == 1;
-  QColor lit = flash_dim ? palette.primary.darker(190) : palette.primary;
-  QColor glow = flash_dim ? palette.glow.darker(190) : palette.glow;
-  const bool colon_lit = !is_active_ || ((QDateTime::currentMSecsSinceEpoch() / 500) % 2) == 0;
+  const auto pal = current_palette();
+  const QRectF outer = QRectF(rect()).adjusted(2.0, 2.0, -2.0, -2.0);
+  const double radius = compact_mode_ ? 10.0 : 14.0;
 
-  painter.fillRect(rect(), QColor(QStringLiteral("#121418")));
+  // Background gradient
+  QLinearGradient bg_grad(outer.topLeft(), outer.bottomLeft());
+  bg_grad.setColorAt(0.0, pal.bg_top);
+  bg_grad.setColorAt(1.0, pal.bg_bottom);
 
-  const QRectF outer = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
-  QLinearGradient shell(outer.topLeft(), outer.bottomLeft());
-  shell.setColorAt(0.0, palette.bg_top);
-  shell.setColorAt(1.0, palette.bg_bottom);
-  painter.setPen(QPen(palette.bezel_border, 1.6));
-  painter.setBrush(shell);
-  painter.drawRoundedRect(outer, 22.0, 22.0);
+  painter.setPen(QPen(pal.bezel_border, compact_mode_ ? 1.5 : 2.0));
+  painter.setBrush(bg_grad);
+  painter.drawRoundedRect(outer, radius, radius);
 
-  QFont header_font = font();
-  header_font.setPixelSize(13);
-  header_font.setWeight(QFont::DemiBold);
-  header_font.setLetterSpacing(QFont::AbsoluteSpacing, 1.4);
-  painter.setFont(header_font);
-  painter.setPen(palette.sub_text);
-  const QRectF title_rect(outer.left() + 22.0, outer.top() + 10.0, outer.width() * 0.62, 28.0);
-  painter.drawText(title_rect, Qt::AlignVCenter | Qt::AlignLeft, mode_title_);
-
-  QFont status_font = header_font;
-  status_font.setPixelSize(12);
-  status_font.setLetterSpacing(QFont::AbsoluteSpacing, 0.8);
-  const QFontMetricsF status_metrics(status_font);
-  const qreal pill_w = status_metrics.horizontalAdvance(status_text_) + 28.0;
-  const QRectF pill(outer.right() - pill_w - 18.0, outer.top() + 12.0, pill_w, 24.0);
-  QColor pill_fill = palette.ghost;
-  QColor pill_text = palette.sub_text;
-  if (is_alert_) {
-    pill_fill = flash_dim ? QColor(QStringLiteral("#5a1020")) : QColor(QStringLiteral("#ff2d4a"));
-    pill_text = QColor(QStringLiteral("#fff5f7"));
-  } else if (is_active_) {
-    pill_fill = palette.primary;
-    pill_fill.setAlpha(46);
-    pill_text = palette.primary;
+  // Subtle horizontal LCD/CRT scanlines
+  painter.setPen(QPen(QColor(255, 255, 255, 5), 1.0));
+  for (int y = static_cast<int>(outer.top()) + 4; y < static_cast<int>(outer.bottom()) - 4;
+       y += 4) {
+    painter.drawLine(static_cast<int>(outer.left()) + 6, y, static_cast<int>(outer.right()) - 6, y);
   }
-  painter.setPen(Qt::NoPen);
-  painter.setBrush(pill_fill);
-  painter.drawRoundedRect(pill, 12.0, 12.0);
-  painter.setFont(status_font);
-  painter.setPen(pill_text);
-  painter.drawText(pill, Qt::AlignCenter, status_text_);
 
-  const qreal progress_block = show_progress_ ? 22.0 : 0.0;
-  QRectF well = outer.adjusted(14.0, 46.0, -14.0, -12.0);
-  QLinearGradient well_fill(well.topLeft(), well.bottomLeft());
-  well_fill.setColorAt(0.0, palette.bg_bottom.darker(125));
-  well_fill.setColorAt(1.0, palette.bg_top.darker(115));
-  painter.setPen(QPen(palette.ghost, 1.0));
-  painter.setBrush(well_fill);
-  painter.drawRoundedRect(well, 14.0, 14.0);
+  if (!compact_mode_) {
+    // Header row: Mode title on left, status badge on right
+    QFont header_font(QStringLiteral("Fira Code"), 9, QFont::Bold);
+    header_font.setStyleHint(QFont::Monospace);
+    painter.setFont(header_font);
 
-  QRectF glass = well.adjusted(1.0, 1.0, -1.0, -well.height() * 0.62);
-  QLinearGradient shine(glass.topLeft(), glass.bottomLeft());
-  shine.setColorAt(0.0, QColor(255, 255, 255, 26));
-  shine.setColorAt(1.0, QColor(255, 255, 255, 0));
-  painter.setPen(Qt::NoPen);
-  painter.setBrush(shine);
-  painter.drawRoundedRect(glass, 12.0, 12.0);
+    painter.setPen(pal.sub_text);
+    const QRectF header_rect(outer.left() + 18.0, outer.top() + 10.0, outer.width() - 36.0, 22.0);
+    painter.drawText(header_rect, Qt::AlignLeft | Qt::AlignVCenter, mode_title_);
 
-  const QRectF sub_rect(well.left() + 16.0, well.bottom() - 28.0 - progress_block,
-                        well.width() - 32.0, 22.0);
-  const QRectF digit_rect(well.left() + 18.0, well.top() + 8.0, well.width() - 36.0,
-                          std::max(40.0, sub_rect.top() - well.top() - 14.0));
+    const QString pill_text =
+      (is_active_ ? QStringLiteral("● ") : QStringLiteral("○ ")) + status_text_;
+    const QFontMetricsF hfm(header_font);
+    const double pill_w = hfm.horizontalAdvance(pill_text) + 20.0;
+    const QRectF pill_rect(header_rect.right() - pill_w, header_rect.top(), pill_w, 22.0);
 
-  const QString full = prefix_sign_ + main_text_ + millis_text_;
+    painter.setPen(QPen(pal.bezel_border, 1.0));
+    painter.setBrush(is_active_ ? pal.glow : QColor(255, 255, 255, 12));
+    painter.drawRoundedRect(pill_rect, 11.0, 11.0);
+    painter.setPen(is_active_ || is_alert_ ? pal.primary : pal.sub_text);
+    painter.drawText(pill_rect, Qt::AlignCenter, pill_text);
+  } else {
+    // Compact mode mini-header
+    QFont mini_font(QStringLiteral("Fira Code"), 7, QFont::Bold);
+    painter.setFont(mini_font);
+    painter.setPen(pal.sub_text);
+    const QRectF top_rect(outer.left() + 10.0, outer.top() + 4.0, outer.width() - 20.0, 14.0);
+    painter.drawText(top_rect, Qt::AlignLeft | Qt::AlignVCenter, mode_title_);
+    painter.setPen(is_active_ || is_alert_ ? pal.primary : pal.sub_text);
+    painter.drawText(top_rect, Qt::AlignRight | Qt::AlignVCenter,
+                     (is_active_ ? QStringLiteral("● ") : QStringLiteral("○ ")) + status_text_);
+  }
+
+  // Main Digits Area
+  const double top_pad = compact_mode_ ? 20.0 : 40.0;
+  const double bot_pad = compact_mode_ ? 14.0 : 46.0;
+  const QRectF display_area(outer.left() + (compact_mode_ ? 10.0 : 22.0), outer.top() + top_pad,
+                            outer.width() - (compact_mode_ ? 20.0 : 44.0),
+                            outer.height() - top_pad - bot_pad);
+
   if (font_style_ == BoardFontStyle::Vector7Segment) {
-    qreal units = 0.0;
-    const qsizetype count = full.size();
-    for (const QChar ch : full) {
-      units += glyph_units(ascii_of(ch));
+    const QByteArray main_ascii = (prefix_sign_ + main_text_).toLatin1();
+    const QByteArray frac_ascii = millis_text_.toLatin1();
+
+    auto unit_weight = [](char c) noexcept { return (c == ':' || c == '.') ? 0.42 : 1.0; };
+
+    double total_units = 0.0;
+    for (const char c : main_ascii) {
+      total_units += unit_weight(c);
     }
-    if (count > 1) {
-      units += 0.13 * static_cast<qreal>(count - 1);
+    constexpr double kFracScale = 0.56;
+    for (const char c : frac_ascii) {
+      total_units += unit_weight(c) * kFracScale;
     }
-    units = std::max(units, 1.0);
-    constexpr qreal kAspect = 0.58;
-    qreal glyph_h = digit_rect.height();
-    qreal natural_w = units * glyph_h * kAspect;
-    if (natural_w > digit_rect.width()) {
-      glyph_h *= digit_rect.width() / natural_w;
+
+    const double max_unit_w = display_area.width() / std::max(1.0, total_units * 1.16);
+    const double main_h = std::min(display_area.height() * 0.92, max_unit_w * 1.78);
+    const double unit_w = main_h / 1.78;
+    const double spacing = unit_w * 0.14;
+
+    double total_draw_w = 0.0;
+    for (const char c : main_ascii) {
+      total_draw_w += unit_w * unit_weight(c) + spacing;
     }
-    const qreal digit_w = glyph_h * kAspect;
-    const qreal gap = digit_w * 0.13;
-    qreal used = 0.0;
-    for (const QChar ch : full) {
-      used += digit_w * glyph_units(ascii_of(ch));
+    for (const char c : frac_ascii) {
+      total_draw_w += (unit_w * kFracScale) * unit_weight(c) + (spacing * kFracScale);
     }
-    if (count > 1) {
-      used += gap * static_cast<qreal>(count - 1);
+
+    double cur_x = display_area.center().x() - (total_draw_w * 0.5);
+    const double main_top = display_area.center().y() - (main_h * 0.5);
+
+    for (const char c : main_ascii) {
+      const double cw = unit_w * unit_weight(c);
+      const QRectF char_rect(cur_x, main_top, cw, main_h);
+      draw_seven_segment_char(painter, char_rect, c, pal.primary, pal.ghost, pal.glow);
+      cur_x += cw + spacing;
     }
-    qreal x = digit_rect.left() + (digit_rect.width() - used) * 0.5;
-    const qreal y = digit_rect.top() + (digit_rect.height() - glyph_h) * 0.5;
-    const qsizetype main_chars = prefix_sign_.size() + main_text_.size();
-    qsizetype index = 0;
-    for (const QChar ch : full) {
-      const qreal w = digit_w * glyph_units(ascii_of(ch));
-      const bool fraction = index >= main_chars;
-      QColor glyph_lit = lit;
-      QColor glyph_glow = glow;
-      if (fraction) {
-        glyph_lit.setAlpha(230);
-      }
-      paint_vector_glyph(painter, QRectF(x, y, w, glyph_h), ascii_of(ch), glyph_lit, palette.ghost,
-                         glyph_glow, colon_lit);
-      x += w + gap;
-      ++index;
+
+    const double frac_h = main_h * kFracScale;
+    const double frac_top = main_top + (main_h - frac_h);
+    for (const char c : frac_ascii) {
+      const double cw = (unit_w * kFracScale) * unit_weight(c);
+      const QRectF char_rect(cur_x, frac_top, cw, frac_h);
+      draw_seven_segment_char(painter, char_rect, c, pal.primary, pal.ghost, pal.glow);
+      cur_x += cw + (spacing * kFracScale);
     }
   } else {
-    const int pixel = static_cast<int>(std::clamp(digit_rect.height() * 0.78, 28.0, 180.0));
-    QFont digit_font = font_style_ == BoardFontStyle::ElectroFontTTF ? QFont(electro_family_)
-                                                                     : pick_mono_font(pixel);
+    const QString family = (font_style_ == BoardFontStyle::ElectroFontTTF)
+                             ? electro_family_
+                             : QStringLiteral("Fira Code");
+
+    const QString full_str = prefix_sign_ + main_text_ + millis_text_;
+    QString ghost_str = full_str;
+    for (int i = 0; i < ghost_str.size(); ++i) {
+      const QChar ch = ghost_str[i];
+      if (ch.isDigit()) {
+        ghost_str[i] = QLatin1Char('8');
+      }
+    }
+
+    int pixel_size = static_cast<int>(display_area.height() * 0.80);
+    QFont main_font(family);
+    main_font.setBold(font_style_ == BoardFontStyle::MonospaceTabular);
+    main_font.setPixelSize(std::max(14, pixel_size));
+
+    QFontMetricsF fm(main_font);
+    while (pixel_size > 14 && fm.horizontalAdvance(full_str) > display_area.width() * 0.96) {
+      pixel_size -= 2;
+      main_font.setPixelSize(pixel_size);
+      fm = QFontMetricsF(main_font);
+    }
+
+    painter.setFont(main_font);
     if (font_style_ == BoardFontStyle::ElectroFontTTF) {
-      digit_font.setPixelSize(pixel);
-      digit_font.setLetterSpacing(QFont::AbsoluteSpacing, pixel * 0.03);
-    } else {
-      digit_font.setPixelSize(pixel);
+      painter.setPen(pal.ghost);
+      painter.drawText(display_area, Qt::AlignCenter, ghost_str);
     }
-    QFontMetricsF metrics(digit_font);
-    const qreal text_w = metrics.horizontalAdvance(full);
-    if (text_w > digit_rect.width() && text_w > 0.0) {
-      const int fitted = static_cast<int>(pixel * (digit_rect.width() / text_w));
-      digit_font.setPixelSize(std::max(fitted, 12));
-    }
-    QColor ghost = palette.ghost.lighter(130);
-    ghost.setAlpha(170);
-    paint_text_glow(painter, digit_rect, full, digit_font, lit, glow, ghost, Qt::AlignCenter,
-                    font_style_ == BoardFontStyle::ElectroFontTTF);
+    painter.setPen(pal.glow);
+    painter.drawText(display_area.translated(0.0, 1.5), Qt::AlignCenter, full_str);
+    painter.setPen(pal.primary);
+    painter.drawText(display_area, Qt::AlignCenter, full_str);
   }
 
-  QFont sub_font = font();
-  sub_font.setPixelSize(13);
-  sub_font.setWeight(QFont::Medium);
-  painter.setFont(sub_font);
-  painter.setPen(palette.sub_text);
-  painter.drawText(sub_rect, Qt::AlignVCenter | Qt::AlignLeft, sub_left_);
-  painter.drawText(sub_rect, Qt::AlignVCenter | Qt::AlignRight, sub_right_);
+  // Footer info (full mode)
+  if (!compact_mode_) {
+    QFont sub_font(QStringLiteral("Fira Code"), 9, QFont::Medium);
+    painter.setFont(sub_font);
+    painter.setPen(pal.sub_text);
+    const QRectF footer_rect(outer.left() + 18.0, outer.bottom() - 36.0, outer.width() - 36.0,
+                             20.0);
+    painter.drawText(footer_rect, Qt::AlignLeft | Qt::AlignVCenter, sub_left_);
+    painter.drawText(footer_rect, Qt::AlignRight | Qt::AlignVCenter, sub_right_);
+  }
 
+  // Bottom LED Progress Bar
   if (show_progress_) {
-    const QRectF track(well.left() + 16.0, well.bottom() - 16.0, well.width() - 32.0, 8.0);
+    const double bar_h = compact_mode_ ? 4.0 : 6.0;
+    const QRectF track_rect(outer.left() + (compact_mode_ ? 10.0 : 18.0),
+                            outer.bottom() - (compact_mode_ ? 8.0 : 12.0),
+                            outer.width() - (compact_mode_ ? 20.0 : 36.0), bar_h);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(palette.ghost);
-    painter.drawRoundedRect(track, 4.0, 4.0);
-    QRectF fill = track;
-    fill.setWidth(std::max(0.0, track.width() * progress_));
-    painter.setBrush(is_alert_ ? QColor(QStringLiteral("#ff3355")) : lit);
-    if (fill.width() > 0.5) {
-      painter.drawRoundedRect(fill, 4.0, 4.0);
+    painter.setBrush(pal.ghost);
+    painter.drawRoundedRect(track_rect, bar_h * 0.5, bar_h * 0.5);
+
+    if (progress_ > 0.001) {
+      QRectF fill_rect = track_rect;
+      fill_rect.setWidth(track_rect.width() * progress_);
+      painter.setBrush(pal.primary);
+      painter.drawRoundedRect(fill_rect, bar_h * 0.5, bar_h * 0.5);
     }
   }
 }

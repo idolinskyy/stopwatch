@@ -1,98 +1,117 @@
-// Copyright (C) 2026 Ihor Dolinskyi
-// SPDX-License-Identifier: GPL-3.0-or-later
-
 #pragma once
 
 #include "digital_board_widget.hpp"
+#include "mini_board_window.hpp"
 
 #include <core/stopwatch.hpp>
 #include <core/timer.hpp>
 
-#include <QWidget>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMainWindow>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QStackedWidget>
+#include <QSystemTrayIcon>
+#include <QTableWidget>
+#include <QTimer>
 
-#include <chrono>
+namespace sw::gui {
 
-class QButtonGroup;
-class QCloseEvent;
-class QComboBox;
-class QLabel;
-class QLineEdit;
-class QProcess;
-class QPushButton;
-class QStackedWidget;
-class QTableWidget;
-class QTimer;
-
-class MainWindow final : public QWidget {
+class MainWindow final : public QMainWindow {
 public:
-  explicit MainWindow(bool persist_settings = true, QWidget *parent = nullptr);
+  explicit MainWindow(const QString &electro_font_family, QWidget *parent = nullptr);
+  ~MainWindow() override;
 
-  [[nodiscard]] bool self_check(QString *error);
+  MainWindow(const MainWindow &) = delete;
+  MainWindow &operator=(const MainWindow &) = delete;
 
 protected:
+  void changeEvent(QEvent *event) override;
   void closeEvent(QCloseEvent *event) override;
-  bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-  enum class Mode { Stopwatch, Timer };
+  enum class ActiveTab {
+    Stopwatch = 0,
+    Timer = 1,
+  };
 
-  void build_ui();
-  void connect_signals();
-  void load_settings();
-  void save_settings() const;
+  void setup_ui(const QString &electro_font_family);
+  void setup_tray_icon();
+  void setup_shortcuts();
+  void apply_stylesheet();
 
+  QWidget *create_stopwatch_page();
+  QWidget *create_timer_page();
+
+  void switch_tab(ActiveTab tab);
   void on_tick();
-  void refresh_board();
-  void refresh_laps();
-  void refresh_timer_labels();
-  void sync_mode();
-  void set_status(const QString &text);
 
-  void toggle_run();
-  void reset_active();
-  void lap_or_repeat();
-  void apply_duration();
-  void nudge_timer(std::chrono::milliseconds delta);
-  void select_preset(int index);
-  void edit_last_note();
-  void export_laps(bool markdown);
-  void cycle_theme(int step);
-  void cycle_font(int step);
-  void play_alarm(bool repeating);
-  void silence_alarm();
-  void show_about();
+  // Stopwatch actions
+  void on_stopwatch_toggle();
+  void on_stopwatch_lap();
+  void on_stopwatch_reset();
+  void refresh_laps_table();
+  void copy_laps_markdown();
+  void copy_laps_csv();
+  void export_laps_csv_file();
 
-  [[nodiscard]] bool typing_in_field() const;
-  [[nodiscard]] QString overlap_problem() const;
+  // Timer actions
+  void on_timer_toggle();
+  void on_timer_reset();
+  void on_timer_restart();
+  void apply_spinbox_duration();
+  void apply_quick_text_duration();
+  void sync_spinboxes_from_target(std::chrono::milliseconds duration);
 
-  bool persist_settings_{true};
-  bool play_sounds_{true};
-  Mode mode_{Mode::Stopwatch};
+  // Tray & Mini-board mode
+  void enter_mini_tray_mode();
+  void restore_from_mini_tray();
+  [[nodiscard]] bool is_any_timer_active() const noexcept;
+
   sw::core::Stopwatch stopwatch_{};
   sw::core::CountdownTimer timer_{std::chrono::minutes{5}};
-  bool rebuilding_laps_{false};
-  bool alarm_latched_{false};
-  int alarm_beeps_left_{0};
-  QProcess *alarm_process_{nullptr};
+  ActiveTab active_tab_{ActiveTab::Stopwatch};
 
-  sw::gui::DigitalBoardWidget *board_{nullptr};
-  QButtonGroup *mode_group_{nullptr};
-  QPushButton *stopwatch_mode_button_{nullptr};
-  QPushButton *timer_mode_button_{nullptr};
+  DigitalBoardWidget *board_{nullptr};
+  MiniBoardWindow *mini_window_{nullptr};
+  QSystemTrayIcon *tray_icon_{nullptr};
+  QTimer *tick_timer_{nullptr};
+
+  // Header controls
+  QPushButton *tab_sw_btn_{nullptr};
+  QPushButton *tab_tm_btn_{nullptr};
   QComboBox *theme_combo_{nullptr};
   QComboBox *font_combo_{nullptr};
-  QPushButton *run_button_{nullptr};
-  QPushButton *reset_button_{nullptr};
-  QPushButton *lap_button_{nullptr};
-  QPushButton *repeat_button_{nullptr};
-  QPushButton *plus_button_{nullptr};
-  QPushButton *minus_button_{nullptr};
-  QStackedWidget *pages_{nullptr};
-  QLabel *stats_label_{nullptr};
+  QCheckBox *sound_check_{nullptr};
+  QCheckBox *pin_top_check_{nullptr};
+  QPushButton *mini_mode_btn_{nullptr};
+
+  QStackedWidget *pages_stack_{nullptr};
+
+  // Stopwatch page controls
+  QPushButton *sw_start_btn_{nullptr};
+  QPushButton *sw_lap_btn_{nullptr};
+  QPushButton *sw_reset_btn_{nullptr};
+  QLineEdit *sw_note_edit_{nullptr};
+  QLabel *stat_count_lbl_{nullptr};
+  QLabel *stat_best_lbl_{nullptr};
+  QLabel *stat_worst_lbl_{nullptr};
+  QLabel *stat_avg_lbl_{nullptr};
   QTableWidget *laps_table_{nullptr};
-  QLineEdit *duration_edit_{nullptr};
-  QLabel *cycles_label_{nullptr};
-  QButtonGroup *preset_group_{nullptr};
-  QLabel *status_label_{nullptr};
-  QTimer *ticker_{nullptr};
+  bool updating_table_{false};
+
+  // Timer page controls
+  QPushButton *tm_start_btn_{nullptr};
+  QPushButton *tm_reset_btn_{nullptr};
+  QPushButton *tm_restart_btn_{nullptr};
+  QCheckBox *tm_repeat_check_{nullptr};
+  QSpinBox *tm_hours_spin_{nullptr};
+  QSpinBox *tm_minutes_spin_{nullptr};
+  QSpinBox *tm_seconds_spin_{nullptr};
+  QLineEdit *tm_quick_edit_{nullptr};
 };
+
+} // namespace sw::gui
